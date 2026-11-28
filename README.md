@@ -1,15 +1,19 @@
 # Insta Toolbox
 
-## Latest version
+### Latest version:
 
 **Version 4.5.0** repairs Mutual Checker after Instagram retired its account lookups (HTTP 404) and DM Unsend after Instagram changed its message layout. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
 
-The install button always serves the latest published release; existing installs update in place.
+**Tool highlights:**
+- DM unsend and Mass DM unsend (Ghost mode)
+- Mutual Checker
+- "Presence" (emulation) tool(s)
+______________
+**Install the latest stable version [here](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js)*** - **New here? *See the steps below***
 
-**[Install the stable version with Tampermonkey](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js)**
+**Please note: this install button always serves the latest published release; existing installs update in place.*
 
-Instagram utilities that run locally in your browser. Check mutuals, review follow or unfollow targets, and unsend your own messages from the conversation you have open.
-## Install in about a minute
+## New User Steps: Install in about a <ins>minute<ins>
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
 
@@ -89,6 +93,8 @@ Match the printed hash to the file's entry in `SHA256SUMS.txt`.
 ## Data and permissions
 
 Insta Toolbox is local-first. It does not ask for an Instagram password, read cookies directly, send analytics, or use a remote control service. The overlay uses the Instagram session already active in the tab. Required host access is limited to Instagram. Pairing requests optional access only to the exact workspace origin you approve.
+
+Instagram utilities that run locally in your browser. Check mutuals, review follow or unfollow targets, and unsend your own messages from the conversation you have open.
 
 Local workspace data may include account labels, captured lists, plans, message records, and action ledgers. Export or delete it from the app when you choose. Do not publish exports that contain private account data.
 
