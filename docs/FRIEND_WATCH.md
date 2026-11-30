@@ -28,8 +28,8 @@ recognised as renames.
 - Instagram serves other people's lists in an order that shifts between
   requests, so one pass repeats some accounts and silently skips as many
   others. Friend Watch reads such a list again (up to six passes) and combines
-  the passes until every served row is covered. If that never happens, the list
-  is marked partial and contributes nothing.
+  the passes until every served row is covered, for your own lists too. If that
+  never happens, the list is marked partial and contributes nothing.
 - A new follow is reported when it appears between two finished checks.
 - **An unfollow is reported only after the account is missing from two finished
   checks in a row.** One check missing a row is common on Instagram and is never

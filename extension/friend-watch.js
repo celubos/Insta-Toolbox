@@ -387,9 +387,22 @@ export function createFriendWatch({
         }
         state = { ...state, owner: { id: ownerId, username: viewer.username } };
         const owner = state.owner;
-        for (const list of ['followers', 'following']) {
-          observations.push(observationFromList({ subject: owner, list, accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list] }));
+        const lists = ['followers', 'following'];
+        const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
+          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list] }));
+        // The account's own lists can shuffle too (live: 85 rows, 84 unique).
+        // Re-read them by the ID bound in this same run until they are whole.
+        if (ownObservations.some(item => !item?.natural)) {
+          progress = `Re-reading @${viewer.username}'s lists until every row is accounted for…`; publish();
+          const whole = await readById({ username: viewer.username, userId: ownerId, signal: active.signal });
+          lists.forEach((list, index) => {
+            if (ownObservations[index]?.natural) return;
+            const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
+              reason: whole?.reasons?.[list], rows: whole?.rows?.[list] });
+            if (candidate?.natural) ownObservations[index] = candidate;
+          });
         }
+        observations.push(...ownObservations);
         for (const [index, friend] of state.watch.entries()) {
           if (active.signal.aborted) break;
           const check = currentAccount();

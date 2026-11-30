@@ -360,3 +360,16 @@ test('state from the unreleased schema-1 candidate starts fresh instead of trust
   const unproven = normalizeWatchState({ ...old, schemaVersion: 2 }, 'key-owner');
   assert.equal(unproven.lists['100:followers'].natural, false, 'a list without proof is re-read as a silent baseline');
 });
+
+test('own lists that repeat rows are re-read by the bound ID until whole', async () => {
+  const shuffledOwn = { followers: rows(['a', '1']), following: rows(['friend_one', '200']),
+    reasons: { followers: 'count-unverified', following: 'count-unverified' }, rows: { followers: 1, following: 2 } };
+  const wholeOwn = { followers: rows(['a', '1']), following: rows(['friend_one', '200'], ['b', '2']),
+    reasons: { followers: 'union-complete', following: 'union-complete' }, rows: { followers: 1, following: 2 } };
+  const f = controllerFixture({ ownSequence: [shuffledOwn], friendSequences: { owner_name: [wholeOwn] } });
+  await f.watch.checkNow();
+  assert.deepEqual(f.calls.friends, ['owner_name'], 'one union re-read of the signed-in account');
+  const state = f.watch.snapshot().state;
+  assert.deepEqual([...state.lists['100:following'].ids].sort(), ['2', '200']);
+  assert.doesNotMatch(state.lastResult.detail, /Partial/);
+});
