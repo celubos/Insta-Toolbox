@@ -25,7 +25,9 @@ function prng(seed) {
 
 // Serves `total` accounts in 25-row offset pages. `spread` reshuffles the
 // order on every request; 0 keeps it stable.
-function listServer({ total, spread = 40, seed = 7, idBase = 1_000, rowsFor = null }) {
+// `hidden` accounts occupy positions but are dropped from a page after it is
+// cut, while the offset cursor still advances by 25 (observed live 2026-11-30).
+function listServer({ total, spread = 40, seed = 7, idBase = 1_000, rowsFor = null, hidden = 0, hiddenAtEnd = false }) {
   const rand = prng(seed);
   let traversal = 0;
   return {
@@ -38,7 +40,9 @@ function listServer({ total, spread = 40, seed = 7, idBase = 1_000, rowsFor = nu
       const order = spread ? users.map((user, index) => ({ user, key: index + (rand() - 0.5) * spread }))
         .sort((a, b) => a.key - b.key).map(entry => entry.user) : users;
       const next = offset + 25 < size ? String(offset + 25) : null;
-      return ok({ users: order.slice(offset, offset + 25), has_more: Boolean(next), should_limit_list_of_followers: false,
+      const isHidden = user => (hiddenAtEnd ? Number(user.pk) >= idBase + size - hidden : Number(user.pk) < idBase + hidden);
+      const page = order.slice(offset, offset + 25).filter(user => !isHidden(user));
+      return ok({ users: page, has_more: Boolean(next), should_limit_list_of_followers: false,
         ...(next ? { next_max_id: next } : {}) });
     },
   };
@@ -348,4 +352,41 @@ test('dialog requests that disagree, are missing, or predate the click never bin
 test('a signed-in account change during a dialog-bound read stops before results are published', async () => {
   const f = dialogFixture({ viewerSwitchOn: 3 });
   await assert.rejects(f.run(), { code: 'profile-mismatch' });
+});
+
+test('rows Instagram withholds after cutting a page never prove a list and never look like a changed list', async () => {
+  const followersServer = listServer({ total: 300, hidden: 3, seed: 5 });
+  const { result } = await readTarget({ followersServer, counts: { followers: 300, following: 3 } });
+  assert.ok(result.withheld.followers > 0);
+  assert.equal(result.listed.followers, false, 'served rows cannot prove a list with withheld rows');
+  assert.equal(result.complete.followers, false);
+  assert.equal(result.reasons.followers, 'instagram-withheld-rows');
+  assert.ok(result.followers.length <= 297);
+  assert.ok(result.followers.every(row => Number(row.instagramId) >= 1_003), 'hidden accounts are never invented');
+  assert.ok(result.passes.followers >= 2);
+  const inspector = apiInspector();
+  assert.equal(inspector.normalizeFollowerDiagnostics(result).reasons.followers, 'instagram-withheld-rows');
+  const details = inspector.followerComparisonSummary({ ...result, verified: { followers: true, following: true } }).details;
+  assert.match(details[0], /withheld some rows of this list from you/);
+});
+
+test('with withheld rows, re-reading stops once a whole read finds nobody new, and a longer list is a change', async () => {
+  const saturated = listServer({ total: 60, hidden: 2, spread: 0 });
+  const { result } = await readTarget({ followersServer: saturated, counts: { followers: 60, following: 3 } });
+  assert.equal(result.passes.followers, 2, 'a stable list with withheld rows stops after one read adds nothing');
+  assert.equal(result.followers.length, 58);
+  assert.equal(result.reasons.followers, 'instagram-withheld-rows');
+
+  const growing = listServer({ total: 300, hidden: 3, rowsFor: traversal => (traversal === 1 ? 300 : 330) });
+  const changed = await readTarget({ followersServer: growing, counts: { followers: 300, following: 3 } });
+  assert.equal(changed.result.reasons.followers, 'count-changed');
+});
+
+test('a stable list whose hidden accounts sit on its last page is still proved: each takes exactly one slot', async () => {
+  const server = listServer({ total: 60, hidden: 2, hiddenAtEnd: true, spread: 0 });
+  const { result } = await readTarget({ followersServer: server, counts: { followers: 60, following: 3 } });
+  assert.equal(result.passes.followers, 1);
+  assert.equal(result.followers.length, 58);
+  assert.equal(result.listed.followers, true, 'all 58 accounts Instagram served were read');
+  assert.equal(result.reasons.followers, 'count-mismatch', 'the counter still shows 60, so the list stays partial');
 });

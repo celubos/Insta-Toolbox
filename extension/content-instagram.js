@@ -611,6 +611,10 @@
     let nextMaxId = '';
     let pages = 0;
     let rows = 0;
+    // Rows Instagram withheld after cutting a page: the offset cursor advanced
+    // further than the rows it served (observed live for hidden accounts).
+    let withheld = 0;
+    let lastOffset = 0;
     let stagnantPages = 0;
     let instagramLimited = false;
     while (pages < maxPages && accounts.size < maxAccounts) {
@@ -717,6 +721,8 @@
           expectedCount,
           pages,
           rows,
+          withheld,
+          lastOffset,
           // Only Instagram ending the list counts as finished. The stall guard,
           // limit flags and a pending has_more stop reading without proving it.
           naturalEnd: stagnantPages < 3 && !instagramLimited && data.has_more !== true
@@ -730,6 +736,10 @@
                 : unreconciledReason,
         };
       }
+      const offsetStep = /^\d{1,9}$/.test(String(candidateToken)) && /^\d{0,9}$/.test(nextMaxId)
+        ? Number(candidateToken) - Number(nextMaxId || 0) : null;
+      if (Number.isSafeInteger(offsetStep) && offsetStep > data.users.length) withheld += offsetStep - data.users.length;
+      lastOffset = Number.isSafeInteger(offsetStep) ? Number(candidateToken) : lastOffset;
       nextMaxId = String(candidateToken);
       if (!nextMaxId || nextMaxId.length > 500) {
         throw relationshipError('invalid-pagination', `Instagram returned an unsafe ${listType} pagination token.`);
@@ -741,6 +751,8 @@
           expectedCount,
           pages,
           rows,
+          withheld,
+          lastOffset,
           naturalEnd: false,
           reason: unreconciledReason,
         };
@@ -756,6 +768,8 @@
       expectedCount,
       pages,
       rows,
+      withheld,
+      lastOffset,
       naturalEnd: false,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
@@ -765,6 +779,7 @@
     return {
       expectedCount, union: new Map(), usernames: new Map(), rows: null, passes: 0, pages: 0,
       natural: true, changed: false, last: null, lastPassMs: 0, open: true,
+      withheld: 0, lastOffset: null, lastGain: 0,
     };
   }
 
@@ -776,6 +791,7 @@
     state.pages += traversal.pages;
     state.last = traversal;
     state.lastPassMs = Math.max(0, Number(elapsedMs) || 0);
+    const unionBefore = state.union.size;
     for (const account of traversal.accounts) {
       const nameKey = `username:${account.username}`;
       const owner = state.usernames.get(account.username);
@@ -793,9 +809,28 @@
       state.union.set(idKey, account);
       state.usernames.set(account.username, idKey);
     }
+    state.lastGain = state.union.size - unionBefore;
     if (traversal.naturalEnd !== true) { state.natural = false; state.open = false; return; }
+    const withheld = Math.max(0, Number(traversal.withheld) || 0);
+    state.withheld = Math.max(state.withheld, withheld);
+    // Instagram can drop hidden accounts from a page after cutting it, so the
+    // served row total then varies between reads and proves nothing. Judge a
+    // changed list by its page offsets instead, and never claim every listed
+    // account was read; re-read only while a whole read still finds someone new.
+    if (state.withheld > 0) {
+      const offset = Number.isSafeInteger(traversal.lastOffset) ? traversal.lastOffset : null;
+      if (state.lastOffset !== null && offset !== null && offset !== state.lastOffset) {
+        state.changed = true; state.open = false; return;
+      }
+      state.lastOffset = offset ?? state.lastOffset;
+      state.rows = Math.max(state.rows ?? 0, traversal.rows);
+      if ((state.passes > 1 && state.lastGain === 0)
+        || (Number.isSafeInteger(state.expectedCount) && state.union.size === state.expectedCount)) state.open = false;
+      return;
+    }
     if (state.rows !== null && traversal.rows !== state.rows) { state.changed = true; state.open = false; return; }
     state.rows = traversal.rows;
+    state.lastOffset = Number.isSafeInteger(traversal.lastOffset) ? traversal.lastOffset : state.lastOffset;
     if (state.union.size > state.rows) { state.changed = true; state.open = false; return; }
     if (state.union.size === state.rows
       || (Number.isSafeInteger(state.expectedCount) && state.union.size === state.expectedCount)) state.open = false;
@@ -812,7 +847,8 @@
     }
     // `listed`: every row Instagram served to this viewer is accounted for.
     // The profile counter can still include accounts Instagram does not list.
-    const listed = !state.changed && state.union.size === state.rows;
+    // Withheld rows make that unprovable, so such a list is never `listed`.
+    const listed = !state.changed && state.withheld === 0 && state.union.size === state.rows;
     const complete = !state.changed && Number.isSafeInteger(state.expectedCount)
       && state.union.size === state.expectedCount;
     return {
@@ -821,10 +857,11 @@
       listed,
       naturalEnd: true,
       rows: state.rows,
+      withheld: state.withheld,
       reason: state.changed ? 'count-changed'
         : complete ? 'pagination-complete'
           : listed ? (Number.isSafeInteger(state.expectedCount) ? 'count-mismatch' : 'count-unverified')
-            : 'union-partial',
+            : state.withheld > 0 ? 'instagram-withheld-rows' : 'union-partial',
     };
   }
 
@@ -1080,6 +1117,7 @@
         ends: Object.freeze({ followers: followers.naturalEnd === true, following: following.naturalEnd === true }),
         passes: Object.freeze({ followers: followers.passes, following: following.passes }),
         listed: Object.freeze({ followers: followers.listed === true, following: following.listed === true }),
+        withheld: Object.freeze({ followers: followers.withheld ?? 0, following: following.withheld ?? 0 }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -1227,7 +1265,7 @@
     const reasons = new Set(['pagination-complete', 'instagram-limited-list', 'cursor-missing',
       'count-mismatch', 'count-unverified', 'count-changed', 'profile-count-disagreement', 'account-limit', 'page-limit',
       'native-list-complete', 'native-list-truncated', 'stopped', 'native-context-changed', 'native-list-loading-timeout',
-      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial']);
+      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial', 'instagram-withheld-rows']);
     const count = (number) => Number.isSafeInteger(number) && number >= 0 ? number : null;
     const types = ['followers', 'following'];
     return {
@@ -1271,6 +1309,7 @@
         'native-scroll-limit': 'The native list reached its bounded scroll budget before its end.',
         'native-tab-hidden': 'Instagram paused loading while this tab was hidden. Keep the Instagram tab visible, then retry.',
         'union-partial': 'Instagram repeats some accounts and omits others on each read of this list; re-reads did not account for every served row.',
+        'instagram-withheld-rows': 'Instagram withheld some rows of this list from you on every read (hidden accounts) and repeats or omits others, so it cannot be proven whole.',
       };
       const rows = diagnostics.rows[type];
       const passes = diagnostics.passes[type];
@@ -1282,7 +1321,9 @@
         ? ` Every account Instagram listed (${rows.toLocaleString('en-US')}) was read${reread}.`
         : reason === 'union-partial' && rows !== null
           ? ` ${found.toLocaleString('en-US')} of ${rows.toLocaleString('en-US')} served rows were accounted for${reread}.`
-          : '';
+          : reason === 'instagram-withheld-rows' && passes > 1
+            ? ` ${found.toLocaleString('en-US')} found${reread}.`
+            : '';
       return [`${label}: ${count}. ${explanations[reason]}${note}`];
     });
   }
@@ -1298,7 +1339,7 @@
     ));
     const knownReason = ['followers', 'following'].some((type) => [
       'instagram-limited-list', 'cursor-missing', 'count-changed', 'profile-count-disagreement', 'account-limit', 'page-limit',
-      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial',
+      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial', 'instagram-withheld-rows',
     ].includes(workspace?.reasons?.[type]));
     return {
       available,

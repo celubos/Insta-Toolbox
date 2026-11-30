@@ -2618,6 +2618,10 @@
           partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
           continue;
         }
+        if (reason === 'instagram-withheld-rows') {
+          partialDetails.push(`${label}: Instagram withheld some accounts from you on every read and repeated or skipped others; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(expected) ? ` of ${expected.toLocaleString('en-US')}` : ''} were found${reads}. Someone missing may still be on this list.`);
+          continue;
+        }
         if (reason === 'union-partial') {
           partialDetails.push(`${label}: Instagram repeated some accounts and skipped others on every read; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(rows) ? ` of ${rows.toLocaleString('en-US')}` : ''} were found${reads}.`);
           continue;
