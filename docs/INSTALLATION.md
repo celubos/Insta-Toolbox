@@ -2,9 +2,9 @@
 
 ## Choose a version
 
-The current version is **4.5.0**. The install steps below use the release channel, which always serves the latest published release.
+The current version is **4.6.0**. The install steps below use the release channel, which always serves the latest published release.
 
-The exact tested 4.5.0 file is also available as a [commit-pinned download](https://raw.githubusercontent.com/celubos/Insta-Toolbox/638789f22bbd787a92f37984ae2abf1b9420b88a/userscripts/insta-toolbox.user.js). See [4.5.0 changes, checksum and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
+The exact tested 4.6.0 file is also available as a [commit-pinned download](https://raw.githubusercontent.com/celubos/Insta-Toolbox/PINNED_COMMIT/userscripts/insta-toolbox.user.js). See [4.6.0 changes, checksum and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
 
 **Tampermonkey is the active update channel.** Chrome extension, Windows/macOS desktop and web/PWA packages are **On hold after 4.3.1**. Existing downloads and local data remain available.
 
@@ -180,6 +180,10 @@ Read the reason shown in the active tool. Challenge, rate-limit, wrong-thread, c
 
 ## Acceptance and support
 
+Version 4.6.0 adds [Friend Watch](FRIEND_WATCH.md): scheduled follow and
+unfollow notifications that run in your own browser. Allow notifications for
+instagram.com when asked.
+
 Version 4.5.0 checks your own followers and following again after Instagram
 retired the account lookups Mutual Checker used. Run it from your profile to
 confirm the totals. Other accounts are read from their open profile.
@@ -198,6 +202,8 @@ private history storage. The 500-entry display/export limit is not a global
 physical-storage cap. Identity, author and stable installation URLs remain
 unchanged.
 
+- [4.6.0 acceptance](acceptance/4.6.0.md)
+- [4.6.0 compatibility](compatibility/4.6.0.md)
 - [4.5.0 acceptance](acceptance/4.5.0.md)
 - [4.5.0 compatibility](compatibility/4.5.0.md)
 - [4.3.10 userscript candidate acceptance](acceptance/4.3.10.md)

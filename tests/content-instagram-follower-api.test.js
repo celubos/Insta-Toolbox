@@ -1974,3 +1974,49 @@ test('viewer-age guidance appears only for a verified partial capture', () => {
   assert.equal(legacyRows.ageFilterGuidance, '');
   assert.equal(legacyRows.accountsCenterUrl, '');
 });
+
+test('Friend Watch reads a friend only by numeric ID through the allowlisted list route', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  const requests = [];
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'Friend_One', userId: '4242', sleepImpl: async () => {},
+    fetchImpl: async (input, options) => {
+      const url = new URL(input);
+      requests.push(url.pathname);
+      assert.equal(options.method, 'GET');
+      assert.equal(options.credentials, 'include');
+      return url.pathname.endsWith('/followers/')
+        ? response({ users: [{ username: 'a', pk: '1' }], has_more: false })
+        : response({ users: [{ username: 'b', pk: '2' }], has_more: false });
+    },
+  });
+  assert.deepEqual(requests, ['/api/v1/friendships/4242/followers/', '/api/v1/friendships/4242/following/'],
+    'no username lookup or profile request');
+  assert.equal(result.username, 'friend_one');
+  assert.equal(result.userId, '4242');
+  assert.equal(result.source, 'authenticated-instagram-web');
+  assert.deepEqual(Array.from(result.followers, row => row.instagramId), ['1']);
+  assert.deepEqual({ ...result.reasons }, { followers: 'count-unverified', following: 'count-unverified' },
+    'no totals are invented; the caller decides from the natural end');
+});
+
+test('Friend Watch refuses inexact input and surfaces rate limits and Stop without retrying', async () => {
+  for (const [username, userId] of [['friend', ''], ['friend', '0x1'], ['', '4242'], ['bad name!', '4242']]) {
+    const inspector = createInspector({ pathname: '/' });
+    let requests = 0;
+    await assert.rejects(inspector.fetchRelationshipListsById({ username, userId,
+      fetchImpl: async () => { requests += 1; return response({ users: [] }); } }), { code: 'invalid-username' });
+    assert.equal(requests, 0);
+  }
+  const limited = createInspector({ pathname: '/' });
+  let limitedRequests = 0;
+  await assert.rejects(limited.fetchRelationshipListsById({ username: 'friend', userId: '4242',
+    sleepImpl: async () => assert.fail('no in-run cooldown retry'),
+    fetchImpl: async () => { limitedRequests += 1; return { ...response({}, 429), headers: { get: () => '600' } }; } }),
+  error => error.code === 'rate-limited' && error.retryDelayMs === 600_000);
+  assert.equal(limitedRequests, 1);
+  const controller = new AbortController();
+  const stopped = createInspector({ pathname: '/' });
+  await assert.rejects(stopped.fetchRelationshipListsById({ username: 'friend', userId: '4242', signal: controller.signal,
+    fetchImpl: async () => { controller.abort(); return response({ users: [] }); } }), { code: 'stopped' });
+});

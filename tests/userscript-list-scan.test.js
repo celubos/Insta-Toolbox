@@ -41,7 +41,7 @@ function fixture() {
     .map(name => [name, { disabled: false }]));
   const state = { capture: freshCapture(), run: { status: 'idle', queue: ['untouched.target'] } };
   const context = vm.createContext({ AbortController, state, actions: {},
-    manualScanController: null, relationshipController: null, relationshipProgress: null, relationshipPartialResult: null,
+    manualScanController: null, relationshipController: null, friendWatch: null, relationshipProgress: null, relationshipPartialResult: null,
     inboxPanel: null, presencePanel: null, presenceGrowthPanel: null, dmCleanupController: null, accountActionController: null,
     dmRunner: { snapshot: () => ({ canStop: false }) },
     presenceInputs: null, presenceCapture: null,

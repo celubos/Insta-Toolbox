@@ -2,6 +2,20 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 4.6.0 - 2026-11-30
+
+- Add Friend Watch: scheduled, local notifications when people follow or
+  unfollow you, and when up to five friends from your Followers or Following
+  follow or unfollow someone. Changes between you and watched friends are
+  highlighted.
+- Read friends only by the numeric IDs Instagram returned in your own list
+  rows, through the existing list route. The first check saves a starting
+  point, unfinished lists are ignored, and unfollows need two finished checks
+  in a row.
+- Run in your own browser on a 2 to 24 hour schedule with one tab leading,
+  shared rate-limit pauses and desktop notifications. No new grants, endpoints
+  or connectors.
+
 ## 4.5.0 - 2026-11-27
 
 - Repair Mutual Checker after Instagram retired both account lookups it used.

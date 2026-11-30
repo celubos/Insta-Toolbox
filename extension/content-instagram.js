@@ -945,6 +945,86 @@
     }
   }
 
+  // Friend Watch reads a friend only by the numeric ID that Instagram already
+  // returned in the signed-in account's own list rows. It never resolves a
+  // username, never opens a dialog, and uses the same allowlisted list GET,
+  // pacing, timeouts and stop handling as Mutual Checker. Totals are not
+  // available, so completeness is left to the caller's natural-end rules.
+  async function fetchRelationshipListsById({
+    clearTimer = clearTimeout,
+    fetchImpl = globalThis.fetch?.bind(globalThis),
+    maxAccounts = 5_000,
+    maxDurationMs = 10 * 60_000,
+    now = Date.now,
+    onProgress = null,
+    random = Math.random,
+    requestAttempts = RELATIONSHIP_REQUEST_ATTEMPTS,
+    requestTimeoutMs = RELATIONSHIP_REQUEST_TIMEOUT_MS,
+    retryBaseMs = RELATIONSHIP_RETRY_BASE_MS,
+    setTimer = setTimeout,
+    signal = null,
+    sleepImpl = relationshipDelay,
+    userId: requestedUserId,
+    username: requestedUsername,
+  } = {}) {
+    const username = normalizeUsername(requestedUsername);
+    const userId = normalizeObservedInstagramId(requestedUserId);
+    if (!username || !userId) {
+      throw relationshipError('invalid-username', 'Friend Watch needs an exact account and its numeric ID.');
+    }
+    if (String(location?.origin || '') !== INSTAGRAM_WEB_ORIGIN) {
+      throw relationshipError('wrong-origin', 'Open instagram.com before Friend Watch reads a list.');
+    }
+    if (typeof fetchImpl !== 'function') {
+      throw relationshipError('fetch-unavailable', 'This browser context cannot load Instagram follower data.');
+    }
+    const boundedAccounts = Math.max(1, Math.min(RELATIONSHIP_MAX_ACCOUNTS, Math.trunc(Number(maxAccounts) || 0)));
+    const boundedDuration = Math.max(1_000, Math.min(RELATIONSHIP_MAX_DURATION_MS, Math.trunc(Number(maxDurationMs) || 0)));
+    const deadline = relationshipRunDeadline(signal, boundedDuration, setTimer, clearTimer);
+    try {
+      const startedAt = now();
+      const common = {
+        clearTimer,
+        cooldown: null,
+        fetchImpl,
+        maxAccounts: boundedAccounts,
+        maxDurationMs: boundedDuration,
+        maxPages: RELATIONSHIP_MAX_PAGES,
+        now,
+        onProgress,
+        random,
+        requestAttempts: Math.max(1, Math.min(RELATIONSHIP_REQUEST_ATTEMPTS, Math.trunc(Number(requestAttempts) || 0))),
+        requestTimeoutMs: Math.max(1, Math.min(RELATIONSHIP_REQUEST_TIMEOUT_MS, Math.trunc(Number(requestTimeoutMs) || 0))),
+        retryBaseMs: Math.max(0, Math.min(5_000, Math.trunc(Number(retryBaseMs) || 0))),
+        setTimer,
+        signal: deadline.signal,
+        sleepImpl,
+        startedAt,
+        expectedCount: null,
+      };
+      const followers = await fetchRelationshipList('followers', userId, username, common);
+      const following = await fetchRelationshipList('following', userId, username, common);
+      assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
+      return Object.freeze({
+        capturedAt: new Date(now()).toISOString(),
+        followers: Object.freeze(followers.accounts),
+        following: Object.freeze(following.accounts),
+        pages: Object.freeze({ followers: followers.pages, following: following.pages }),
+        reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
+        source: 'authenticated-instagram-web',
+        userId,
+        username,
+      });
+    } catch (error) {
+      if (deadline.timedOut() && error?.code === 'stopped') {
+        throw relationshipError('time-limit', 'Friend Watch reached its read time limit for this account.');
+      }
+      throw error;
+    } finally {
+      deadline.cleanup();
+    }
+  }
+
   function normalizeFollowerDiagnostics(value) {
     const reasons = new Set(['pagination-complete', 'instagram-limited-list', 'cursor-missing',
       'count-mismatch', 'count-unverified', 'count-changed', 'profile-count-disagreement', 'account-limit', 'page-limit',
@@ -2940,6 +3020,7 @@
     detectAuthenticatedUsername,
     enumerateSentDms,
     fetchFollowerComparison,
+    fetchRelationshipListsById,
     followerComparisonRecord,
     followerComparisonReport,
     followerComparisonSummary,

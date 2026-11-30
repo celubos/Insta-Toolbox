@@ -105,7 +105,7 @@ Provenance-verified partial comparisons remain visible and downloadable with unc
 
 ## Local app and web delivery
 
-The PWA service worker uses network-first same-origin GET handling, caches only successful same-origin responses, bypasses the HTTP cache for service-worker update checks, and removes earlier cache generations. Version 4.1.4 used `insta-toolbox-v414`; the 4.5.0 preparation uses `insta-toolbox-v450`. Persisted workspace and settings keys are unchanged. Public web/PWA delivery remains on hold at 4.3.1.
+The PWA service worker uses network-first same-origin GET handling, caches only successful same-origin responses, bypasses the HTTP cache for service-worker update checks, and removes earlier cache generations. Version 4.1.4 used `insta-toolbox-v414`; the 4.6.0 preparation uses `insta-toolbox-v460`. Persisted workspace and settings keys are unchanged. Public web/PWA delivery remains on hold at 4.3.1.
 
 The loopback development server accepts only loopback Host headers and serves an explicit asset allowlist. Repository metadata, tests, documentation, and Git internals are not served. Framing protection is sent as HTTP headers because `frame-ancestors` is ineffective in a meta policy.
 
@@ -287,6 +287,20 @@ See [4.3.9 acceptance](./acceptance/4.3.9.md).
 ## License
 
 The application is MIT licensed. Source provenance and third-party licenses are recorded in `THIRD_PARTY_NOTICES.md`. Release archives include the license and notices.
+
+## 4.6.0 Friend Watch boundary
+
+Friend Watch reads the signed-in account through the 4.5.0 binding and up to
+five friends only by numeric IDs that Instagram returned in that account's own
+authenticated list rows. Every read uses the existing allowlisted friendships
+GET with the same pacing, timeouts and stop handling; no lookup route, dialog,
+grant, endpoint or connector is added, and cookies and headers are not read.
+Runs are read-only, deferred while any other toolbox task runs, limited to one
+tab by a Web Lock, paused for every tab by Instagram rate limits (15 minutes to
+24 hours) and stopped by challenges, restrictions or an account change. State is
+stored per verified account in private userscript storage and validated on
+read. Notifications use the browser's Notification API only after the user
+grants permission. Reported unfollows require two consecutive complete reads.
 
 ## 4.5.0 own-account binding boundary
 
