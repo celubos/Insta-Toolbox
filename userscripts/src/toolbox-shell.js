@@ -2541,6 +2541,14 @@
             setText('scan-detail', `Confirming @${username}'s profile totals did not change…`);
             return;
           }
+          if (progress.phase === 'rechecking') {
+            if (progress.listType) {
+              showScanProgress(progress.listType, progress.found, false, false, progress.expectedCount);
+            }
+            const served = Number.isSafeInteger(progress.rows) ? ` ${formatCount(progress.found)} of ${formatCount(progress.rows)} accounted for.` : '';
+            setText('scan-detail', `Instagram repeated some ${progress.listType || 'list'} accounts and skipped others. Re-reading (read ${progress.pass} of up to ${progress.maxPasses}).${served}`);
+            return;
+          }
           if (progress.phase === 'retrying') {
             const label = progress.listType || 'account lookup';
             if (progress.listType) {
@@ -2603,6 +2611,17 @@
         const label = listType === 'followers' ? 'Followers' : 'Following';
         const reason = result.reasons[listType];
         const expected = result.expectedCounts[listType];
+        const rows = result.rows?.[listType];
+        const listed = result.listed?.[listType] === true && Number.isSafeInteger(rows);
+        const reads = result.passes?.[listType] > 1 ? ` across ${result.passes[listType]} reads` : '';
+        if (listed && reason === 'count-mismatch' && Number.isSafeInteger(expected)) {
+          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
+          continue;
+        }
+        if (reason === 'union-partial') {
+          partialDetails.push(`${label}: Instagram repeated some accounts and skipped others on every read; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(rows) ? ` of ${rows.toLocaleString('en-US')}` : ''} were found${reads}.`);
+          continue;
+        }
         if (reason === 'instagram-limited-list' && Number.isSafeInteger(expected)) {
           partialDetails.push(`${label}: Instagram limited this list to ${accounts.length.toLocaleString('en-US')} of ${expected.toLocaleString('en-US')} accounts.`);
         } else if (reason === 'cursor-missing') {
@@ -2617,7 +2636,7 @@
         } else if (reason === 'profile-count-disagreement') {
           partialDetails.push(`${label}: Instagram's profile counters disagreed.`);
         } else if (reason === 'count-unverified') {
-          partialDetails.push(`${label}: a fresh exact profile total could not be verified.`);
+          partialDetails.push(`${label}: a fresh exact profile total could not be verified.${listed ? ` All ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}.` : ''}`);
         } else if (reason === 'native-list-truncated') {
           partialDetails.push(`${label}: the native list could not be read completely.`);
         } else if (reason === 'native-tab-hidden') {
