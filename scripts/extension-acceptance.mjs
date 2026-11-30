@@ -1778,7 +1778,7 @@ async function acceptUserscriptInboxPanelLayout(webContents, baseUrl) {
           confirmationOpen: root.querySelector('[data-role="action-confirmation"]').open };
       })()`, true);
       assert.deepEqual(metrics.controls.map(control => control.name), [
-        'Choose conversations and tabs', 'Start Ghost Mode', 'Inbox section', 'Opening conversations may mark them read.', 'Find conversations', 'Open inbox',
+        'Choose conversations and tabs', 'Start Ghost Mode', 'Inbox section', 'Find conversations', 'Open inbox',
         'Managed worker tabs', 'Worker tab opening',
       ], `${viewport.label}: initial inbox controls`);
       assert.ok(metrics.controls.every(control => control.height >= 44 && control.width >= 44),
