@@ -711,6 +711,10 @@
           expectedCount,
           pages,
           rows,
+          // Only Instagram ending the list counts as finished. The stall guard,
+          // limit flags and a pending has_more stop reading without proving it.
+          naturalEnd: stagnantPages < 3 && !instagramLimited && data.has_more !== true
+            && (data.next_max_id === undefined || data.next_max_id === null || data.next_max_id === ''),
           reason: countReconciled
             ? 'pagination-complete'
             : instagramLimited
@@ -731,6 +735,7 @@
           expectedCount,
           pages,
           rows,
+          naturalEnd: false,
           reason: 'count-mismatch',
         };
       }
@@ -745,6 +750,7 @@
       expectedCount,
       pages,
       rows,
+      naturalEnd: false,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
   }
@@ -926,6 +932,7 @@
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
+        ends: Object.freeze({ followers: followers.naturalEnd === true, following: following.naturalEnd === true }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -1027,7 +1034,10 @@
           passes += 1;
           pages += traversal.pages;
           for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
-          if (traversal.reason !== 'count-unverified') { reason = traversal.reason; break; }
+          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
+            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
+            break;
+          }
           if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
           rowTotal = traversal.rows;
           if (union.size === rowTotal) { reason = 'union-complete'; break; }

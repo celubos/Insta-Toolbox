@@ -2087,3 +2087,32 @@ test('Friend Watch stays partial when passes run out or the served total changes
   });
   assert.equal(changed.reasons.followers, 'count-changed');
 });
+
+test('a traversal stopped by the stall guard never counts as whole', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  // Three empty pages that still carry a cursor end the traversal early.
+  let page = 0;
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (!url.pathname.endsWith('/followers/')) return response({ users: [], has_more: false });
+      page += 1;
+      const users = page === 1 ? [{ pk: '1', username: 'a' }, { pk: '2', username: 'b' }] : [];
+      return response({ users, next_max_id: String(page * 2) });
+    },
+  });
+  assert.equal(result.reasons.followers, 'stalled');
+  assert.equal(result.followers.length, 2, 'what was read is kept, but not called whole');
+
+  const own = createInspector({ pathname: '/self_name/', headerUsername: 'self_name' });
+  const comparison = await own.fetchFollowerComparison({ username: 'self_name', sleepImpl: async () => {},
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (url.pathname.includes('topsearch')) return response({ users: [{ user: { username: 'self_name', pk: '7' } }] });
+      if (url.pathname === '/api/v1/users/web_profile_info/') return profileResponse({ followers: 2, following: 0, id: '7', username: 'self_name' });
+      if (url.pathname.endsWith('/following/')) return response({ users: [], has_more: false });
+      return response({ users: [{ pk: '1', username: 'a' }, { pk: '2', username: 'b' }], has_more: false });
+    } });
+  assert.deepEqual({ ...comparison.ends }, { followers: true, following: true }, 'lists Instagram ended report a natural end');
+});

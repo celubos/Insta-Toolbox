@@ -8,7 +8,7 @@ import { mountFriendWatchPanel, statusLine } from '../extension/friend-watch-pan
 
 const OWNER = { id: '100', username: 'owner_name' };
 const rows = (...pairs) => pairs.map(([username, instagramId]) => ({ username, instagramId }));
-const observe = (subject, list, accounts, reason = 'count-unverified', rows = accounts.length) => observationFromList({ subject, list, accounts, reason, rows });
+const observe = (subject, list, accounts, reason = 'count-unverified', rows = accounts.length, naturalEnd = true) => observationFromList({ subject, list, accounts, reason, rows, naturalEnd });
 const stateWith = (overrides = {}) => ({ ...emptyWatchState('key-owner'), owner: OWNER, ...overrides });
 
 test('a list is natural only when Instagram ended it and every row has an exact ID', () => {
@@ -22,6 +22,10 @@ test('a list is natural only when Instagram ended it and every row has an exact 
     'an unknown served-row total cannot prove the read whole');
   assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'union-partial').natural, false);
   assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'count-changed').natural, false);
+  // A read the stall guard stopped (for example after empty pages that still
+  // carried a cursor) is not finished, even when every counted row is unique.
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'count-unverified', 1, false).natural, false);
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'count-unverified', 1, null).natural, false);
   for (const reason of ['cursor-missing', 'instagram-limited-list', 'count-mismatch', 'page-limit', 'account-limit', 'native-list-complete', '']) {
     assert.equal(observe(OWNER, 'followers', rows(['a', '1']), reason).natural, false, reason);
   }
@@ -181,6 +185,7 @@ function controllerFixture({ ownSequence, friendSequences = {}, busy = () => fal
 const own = (followers, following = [], reason = 'count-unverified') => ({
   followers: rows(...followers), following: rows(...following), reasons: { followers: reason, following: reason },
   rows: { followers: followers.length, following: following.length },
+  ends: { followers: true, following: true },
 });
 
 test('controller: baseline, friend validation, detection and notification', async () => {

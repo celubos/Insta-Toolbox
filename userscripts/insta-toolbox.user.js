@@ -4225,6 +4225,10 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           expectedCount,
           pages,
           rows,
+          // Only Instagram ending the list counts as finished. The stall guard,
+          // limit flags and a pending has_more stop reading without proving it.
+          naturalEnd: stagnantPages < 3 && !instagramLimited && data.has_more !== true
+            && (data.next_max_id === undefined || data.next_max_id === null || data.next_max_id === ''),
           reason: countReconciled
             ? 'pagination-complete'
             : instagramLimited
@@ -4245,6 +4249,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           expectedCount,
           pages,
           rows,
+          naturalEnd: false,
           reason: 'count-mismatch',
         };
       }
@@ -4259,6 +4264,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       expectedCount,
       pages,
       rows,
+      naturalEnd: false,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
   }
@@ -4440,6 +4446,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
+        ends: Object.freeze({ followers: followers.naturalEnd === true, following: following.naturalEnd === true }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -4541,7 +4548,10 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           passes += 1;
           pages += traversal.pages;
           for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
-          if (traversal.reason !== 'count-unverified') { reason = traversal.reason; break; }
+          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
+            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
+            break;
+          }
           if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
           rowTotal = traversal.rows;
           if (union.size === rowTotal) { reason = 'union-complete'; break; }
@@ -13643,7 +13653,7 @@ function normalizeWatchState(value, accountKey) {
 // that repeats some rows and silently omits as many others; such a read ends
 // "normally" but is not whole, so a single read counts only when every row it
 // served was unique.
-function observationFromList({ subject, list, accounts, reason, rows }) {
+function observationFromList({ subject, list, accounts, reason, rows, naturalEnd }) {
   const subjectId = id(subject?.id);
   const subjectName = name(subject?.username);
   if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
@@ -13664,7 +13674,8 @@ function observationFromList({ subject, list, accounts, reason, rows }) {
     ids,
     names,
     natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
-      && (PROVEN_REASONS.has(reason) || (reason === 'count-unverified' && Number.isSafeInteger(rows) && rows === ids.length)),
+      && (PROVEN_REASONS.has(reason)
+        || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
   };
 }
@@ -13891,7 +13902,7 @@ function createFriendWatch({
         const owner = state.owner;
         const lists = ['followers', 'following'];
         const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
-          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list] }));
+          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list] }));
         // The account's own lists can shuffle too (live: 85 rows, 84 unique).
         // Re-read them by the ID bound in this same run until they are whole.
         if (ownObservations.some(item => !item?.natural)) {
@@ -13900,7 +13911,7 @@ function createFriendWatch({
           lists.forEach((list, index) => {
             if (ownObservations[index]?.natural) return;
             const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
-              reason: whole?.reasons?.[list], rows: whole?.rows?.[list] });
+              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list] });
             if (candidate?.natural) ownObservations[index] = candidate;
           });
         }
@@ -13917,7 +13928,7 @@ function createFriendWatch({
             const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
             for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list] }));
+              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list] }));
             }
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
