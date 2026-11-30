@@ -608,6 +608,7 @@
     const seenTokens = new Set();
     let nextMaxId = '';
     let pages = 0;
+    let rows = 0;
     let stagnantPages = 0;
     let instagramLimited = false;
     while (pages < maxPages && accounts.size < maxAccounts) {
@@ -648,6 +649,7 @@
       }
       instagramLimited ||= data.should_limit_list_of_followers === true;
       pages += 1;
+      rows += data.users.length;
       const beforePageCount = accounts.size;
       for (const user of data.users) {
         const accountUsername = normalizeUsername(user?.username);
@@ -708,6 +710,7 @@
           complete: countReconciled,
           expectedCount,
           pages,
+          rows,
           reason: countReconciled
             ? 'pagination-complete'
             : instagramLimited
@@ -727,6 +730,7 @@
           complete: false,
           expectedCount,
           pages,
+          rows,
           reason: 'count-mismatch',
         };
       }
@@ -740,6 +744,7 @@
       complete: false,
       expectedCount,
       pages,
+      rows,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
   }
@@ -920,6 +925,7 @@
         following: Object.freeze(following.accounts),
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
+        rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -954,9 +960,11 @@
     clearTimer = clearTimeout,
     fetchImpl = globalThis.fetch?.bind(globalThis),
     maxAccounts = 5_000,
-    maxDurationMs = 10 * 60_000,
+    maxDurationMs = 15 * 60_000,
+    maxPasses = 6,
     now = Date.now,
     onProgress = null,
+    passGapMs = () => 1_500 + Math.floor(Math.max(0, Math.min(0.999999, Math.random())) * 1_500),
     random = Math.random,
     requestAttempts = RELATIONSHIP_REQUEST_ATTEMPTS,
     requestTimeoutMs = RELATIONSHIP_REQUEST_TIMEOUT_MS,
@@ -1002,14 +1010,47 @@
         startedAt,
         expectedCount: null,
       };
-      const followers = await fetchRelationshipList('followers', userId, username, common);
-      const following = await fetchRelationshipList('following', userId, username, common);
+      // Instagram serves other accounts' lists as offset pages over an order
+      // that changes between requests: one traversal repeats some accounts and
+      // omits as many others, while its served row total stays the real size.
+      // Union whole traversals until every served row is accounted for.
+      const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      const readList = async (listType) => {
+        const union = new Map();
+        let rowTotal = null;
+        let passes = 0;
+        let pages = 0;
+        let reason = '';
+        while (passes < boundedPasses) {
+          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+          const traversal = await fetchRelationshipList(listType, userId, username, common);
+          passes += 1;
+          pages += traversal.pages;
+          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
+          if (traversal.reason !== 'count-unverified') { reason = traversal.reason; break; }
+          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
+          rowTotal = traversal.rows;
+          if (union.size === rowTotal) { reason = 'union-complete'; break; }
+          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+        }
+        return {
+          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
+          pages,
+          passes,
+          rows: rowTotal,
+          reason: reason || 'union-partial',
+        };
+      };
+      const followers = await readList('followers');
+      const following = await readList('following');
       assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
       return Object.freeze({
         capturedAt: new Date(now()).toISOString(),
         followers: Object.freeze(followers.accounts),
         following: Object.freeze(following.accounts),
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
+        passes: Object.freeze({ followers: followers.passes, following: following.passes }),
+        rows: Object.freeze({ followers: followers.rows, following: following.rows }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         source: 'authenticated-instagram-web',
         userId,

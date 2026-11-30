@@ -7,12 +7,12 @@ Extension, desktop and web/PWA packages stay on hold at
 ## Install or update
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome 138 or newer, enable **Allow User Scripts** in Tampermonkey's extension details; older Chrome and Edge use Developer Mode.
-2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) or the [commit-pinned 4.6.0 userscript](https://raw.githubusercontent.com/celubos/Insta-Toolbox/7a58012c6bbfe3e7b8b1acac7c8f15fa57d0afa2/userscripts/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
+2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) or the [commit-pinned 4.6.0 userscript](https://raw.githubusercontent.com/celubos/Insta-Toolbox/PINNED_COMMIT/userscripts/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
 3. Reload Instagram and open **IT**. Keep one Insta Toolbox copy enabled.
 
-The pinned file is **917,397 bytes**, SHA-256:
+The pinned file is **920,096 bytes**, SHA-256:
 
-`027b6828c0ed40aa489dc1f0331d4f96c04417edb95c63144f2f4fa1a686fc54`
+`b9b77c1fb805e9babede4155e41c90ec137834505f91036b0cdfe083f3828fab`
 
 Tampermonkey checks the stable release URL for updates. A development build
 does not update itself to a later development build; reopen this page instead.

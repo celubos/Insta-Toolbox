@@ -8,12 +8,20 @@ import { mountFriendWatchPanel, statusLine } from '../extension/friend-watch-pan
 
 const OWNER = { id: '100', username: 'owner_name' };
 const rows = (...pairs) => pairs.map(([username, instagramId]) => ({ username, instagramId }));
-const observe = (subject, list, accounts, reason = 'count-unverified') => observationFromList({ subject, list, accounts, reason });
+const observe = (subject, list, accounts, reason = 'count-unverified', rows = accounts.length) => observationFromList({ subject, list, accounts, reason, rows });
 const stateWith = (overrides = {}) => ({ ...emptyWatchState('key-owner'), owner: OWNER, ...overrides });
 
 test('a list is natural only when Instagram ended it and every row has an exact ID', () => {
   assert.equal(observe(OWNER, 'followers', rows(['a', '1'])).natural, true);
   assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'pagination-complete').natural, true);
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'union-complete').natural, true);
+  // Live 2026-11-30: one traversal served 166 rows but only 135 unique IDs.
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1'], ['b', '2']), 'count-unverified', 3).natural, false,
+    'a repeated row means another row was omitted');
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'count-unverified', null).natural, false,
+    'an unknown served-row total cannot prove the read whole');
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'union-partial').natural, false);
+  assert.equal(observe(OWNER, 'followers', rows(['a', '1']), 'count-changed').natural, false);
   for (const reason of ['cursor-missing', 'instagram-limited-list', 'count-mismatch', 'page-limit', 'account-limit', 'native-list-complete', '']) {
     assert.equal(observe(OWNER, 'followers', rows(['a', '1']), reason).natural, false, reason);
   }
@@ -102,11 +110,11 @@ test('between, watched and rename events are tagged and worded precisely', () =>
 });
 
 test('stored state is validated, capped and bound to the account key', () => {
-  assert.deepEqual(normalizeWatchState({ schemaVersion: 1, accountKey: 'other' }, 'key-owner'), emptyWatchState('key-owner'));
+  assert.deepEqual(normalizeWatchState({ schemaVersion: 2, accountKey: 'other' }, 'key-owner'), emptyWatchState('key-owner'));
   const watch = Array.from({ length: 9 }, (_, index) => ({ instagramId: String(200 + index), username: `friend_${index}` }));
-  const state = normalizeWatchState({ schemaVersion: 1, accountKey: 'key-owner', owner: OWNER,
+  const state = normalizeWatchState({ schemaVersion: 2, accountKey: 'key-owner', owner: OWNER,
     watch: [{ instagramId: '100', username: 'owner_name' }, ...watch, { instagramId: '201', username: 'dupe' }, { instagramId: 'x', username: 'bad' }],
-    intervalHours: 7, enabled: 'yes', lists: { 'bad-key': {}, '100:followers': { ids: ['1', 'x'], names: { 1: 'Alice' }, natural: true } },
+    intervalHours: 7, enabled: 'yes', lists: { 'bad-key': {}, '100:followers': { ids: ['1', 'x'], names: { 1: 'Alice' }, natural: true, proven: true } },
     pending: { '100:followers|1': { at: 5 }, nonsense: { at: 5 } } }, 'key-owner');
   assert.equal(state.watch.length, MAX_WATCHED_FRIENDS);
   assert.ok(!state.watch.some(entry => entry.instagramId === OWNER.id));
@@ -172,6 +180,7 @@ function controllerFixture({ ownSequence, friendSequences = {}, busy = () => fal
 
 const own = (followers, following = [], reason = 'count-unverified') => ({
   followers: rows(...followers), following: rows(...following), reasons: { followers: reason, following: reason },
+  rows: { followers: followers.length, following: following.length },
 });
 
 test('controller: baseline, friend validation, detection and notification', async () => {
@@ -326,4 +335,28 @@ test('panel shows schedule, friends and honest wording, and asks before notifica
   } finally {
     panel.dispose();
   }
+});
+
+test('a run whose friend list repeats rows reports nothing from that list', async () => {
+  const shuffled = { followers: rows(['a', '1'], ['b', '2']), following: rows(),
+    reasons: { followers: 'count-unverified', following: 'count-unverified' }, rows: { followers: 3, following: 0 } };
+  const f = controllerFixture({
+    ownSequence: [own([['friend_one', '200']])],
+    friendSequences: { friend_one: [own([['a', '1']]), shuffled] },
+  });
+  await f.watch.checkNow();
+  await f.watch.addWatch('friend_one');
+  await f.watch.checkNow();
+  const result = await f.watch.checkNow();
+  assert.deepEqual(result.events, [], 'an incomplete read never becomes a follow');
+  assert.match(f.watch.snapshot().state.lastResult.detail, /Partial, no changes taken from: @friend_one followers/);
+});
+
+test('state from the unreleased schema-1 candidate starts fresh instead of trusting its baselines', () => {
+  const old = { schemaVersion: 1, accountKey: 'key-owner', owner: OWNER, enabled: true,
+    lists: { '100:followers': { ids: ['1'], names: { 1: 'a' }, natural: true } },
+    events: [{ id: 'x', at: 5, kind: 'follow', from: { id: '1', username: 'a' }, to: { id: '100', username: 'owner_name' } }] };
+  assert.deepEqual(normalizeWatchState(old, 'key-owner'), emptyWatchState('key-owner'));
+  const unproven = normalizeWatchState({ ...old, schemaVersion: 2 }, 'key-owner');
+  assert.equal(unproven.lists['100:followers'].natural, false, 'a list without proof is re-read as a silent baseline');
 });

@@ -1996,8 +1996,9 @@ test('Friend Watch reads a friend only by numeric ID through the allowlisted lis
   assert.equal(result.userId, '4242');
   assert.equal(result.source, 'authenticated-instagram-web');
   assert.deepEqual(Array.from(result.followers, row => row.instagramId), ['1']);
-  assert.deepEqual({ ...result.reasons }, { followers: 'count-unverified', following: 'count-unverified' },
-    'no totals are invented; the caller decides from the natural end');
+  assert.deepEqual({ ...result.reasons }, { followers: 'union-complete', following: 'union-complete' },
+    'a single read whose served rows are all unique is whole');
+  assert.deepEqual({ ...result.rows }, { followers: 1, following: 1 });
 });
 
 test('Friend Watch refuses inexact input and surfaces rate limits and Stop without retrying', async () => {
@@ -2019,4 +2020,70 @@ test('Friend Watch refuses inexact input and surfaces rate limits and Stop witho
   const stopped = createInspector({ pathname: '/' });
   await assert.rejects(stopped.fetchRelationshipListsById({ username: 'friend', userId: '4242', signal: controller.signal,
     fetchImpl: async () => { controller.abort(); return response({ users: [] }); } }), { code: 'stopped' });
+});
+
+// Live 2026-11-30: another account's followers came back as offset pages over a
+// shifting order. Every traversal served 166 rows but only 135-147 unique IDs;
+// unioning traversals reached 166 after about five passes.
+function shuffledListServer({ total = 30, pageSize = 10, missingPerPass = [6, 3, 1, 0] } = {}) {
+  let pass = -1;
+  const ids = Array.from({ length: total }, (_, index) => String(1000 + index));
+  return (url) => {
+    const offset = Number(url.searchParams.get('max_id') || 0);
+    if (offset === 0) pass += 1;
+    const missing = missingPerPass[Math.min(pass, missingPerPass.length - 1)];
+    const start = (pass * 4) % total;
+    const dropped = new Set(ids.slice(start, start + missing));
+    const kept = ids.filter(id => !dropped.has(id));
+    const order = [...kept, ...kept.slice(0, missing)];
+    const slice = order.slice(offset, offset + pageSize);
+    const next = offset + pageSize < total ? String(offset + pageSize) : undefined;
+    return response({ users: slice.map(id => ({ pk: id, username: `user_${id}` })), has_more: Boolean(next),
+      ...(next ? { next_max_id: next } : {}) });
+  };
+}
+
+test('Friend Watch unions shuffled traversals until every served row is accounted for', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  const followers = shuffledListServer();
+  const requests = [];
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      requests.push(url.pathname);
+      return url.pathname.endsWith('/followers/') ? followers(url) : response({ users: [], has_more: false });
+    },
+  });
+  assert.equal(result.reasons.followers, 'union-complete');
+  assert.equal(result.followers.length, 30);
+  assert.equal(result.rows.followers, 30);
+  assert.equal(result.passes.followers, 3, 'stops once the union covers every served row');
+  assert.ok(requests.every(path => /^\/api\/v1\/friendships\/4242\/(followers|following)\/$/.test(path)));
+});
+
+test('Friend Watch stays partial when passes run out or the served total changes', async () => {
+  const stubborn = createInspector({ pathname: '/' });
+  const never = shuffledListServer({ missingPerPass: [5] });
+  const partial = await stubborn.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0, maxPasses: 1,
+    fetchImpl: async (input) => { const url = new URL(input); return url.pathname.endsWith('/followers/') ? never(url) : response({ users: [] }); },
+  });
+  assert.equal(partial.reasons.followers, 'union-partial');
+  assert.ok(partial.followers.length < 30);
+
+  const growing = createInspector({ pathname: '/' });
+  let traversal = 0;
+  const changed = await growing.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (!url.pathname.endsWith('/followers/')) return response({ users: [] });
+      traversal += 1;
+      const size = traversal === 1 ? 3 : 4;
+      const users = Array.from({ length: size }, (_, index) => ({ pk: String(10 + (index % (size - 1))), username: `u${index % (size - 1)}` }));
+      return response({ users, has_more: false });
+    },
+  });
+  assert.equal(changed.reasons.followers, 'count-changed');
 });

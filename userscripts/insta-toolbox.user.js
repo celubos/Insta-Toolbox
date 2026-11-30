@@ -4122,6 +4122,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     const seenTokens = new Set();
     let nextMaxId = '';
     let pages = 0;
+    let rows = 0;
     let stagnantPages = 0;
     let instagramLimited = false;
     while (pages < maxPages && accounts.size < maxAccounts) {
@@ -4162,6 +4163,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       }
       instagramLimited ||= data.should_limit_list_of_followers === true;
       pages += 1;
+      rows += data.users.length;
       const beforePageCount = accounts.size;
       for (const user of data.users) {
         const accountUsername = normalizeUsername(user?.username);
@@ -4222,6 +4224,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           complete: countReconciled,
           expectedCount,
           pages,
+          rows,
           reason: countReconciled
             ? 'pagination-complete'
             : instagramLimited
@@ -4241,6 +4244,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           complete: false,
           expectedCount,
           pages,
+          rows,
           reason: 'count-mismatch',
         };
       }
@@ -4254,6 +4258,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       complete: false,
       expectedCount,
       pages,
+      rows,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
   }
@@ -4434,6 +4439,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         following: Object.freeze(following.accounts),
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
+        rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -4468,9 +4474,11 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     clearTimer = clearTimeout,
     fetchImpl = globalThis.fetch?.bind(globalThis),
     maxAccounts = 5_000,
-    maxDurationMs = 10 * 60_000,
+    maxDurationMs = 15 * 60_000,
+    maxPasses = 6,
     now = Date.now,
     onProgress = null,
+    passGapMs = () => 1_500 + Math.floor(Math.max(0, Math.min(0.999999, Math.random())) * 1_500),
     random = Math.random,
     requestAttempts = RELATIONSHIP_REQUEST_ATTEMPTS,
     requestTimeoutMs = RELATIONSHIP_REQUEST_TIMEOUT_MS,
@@ -4516,14 +4524,47 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         startedAt,
         expectedCount: null,
       };
-      const followers = await fetchRelationshipList('followers', userId, username, common);
-      const following = await fetchRelationshipList('following', userId, username, common);
+      // Instagram serves other accounts' lists as offset pages over an order
+      // that changes between requests: one traversal repeats some accounts and
+      // omits as many others, while its served row total stays the real size.
+      // Union whole traversals until every served row is accounted for.
+      const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      const readList = async (listType) => {
+        const union = new Map();
+        let rowTotal = null;
+        let passes = 0;
+        let pages = 0;
+        let reason = '';
+        while (passes < boundedPasses) {
+          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+          const traversal = await fetchRelationshipList(listType, userId, username, common);
+          passes += 1;
+          pages += traversal.pages;
+          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
+          if (traversal.reason !== 'count-unverified') { reason = traversal.reason; break; }
+          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
+          rowTotal = traversal.rows;
+          if (union.size === rowTotal) { reason = 'union-complete'; break; }
+          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+        }
+        return {
+          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
+          pages,
+          passes,
+          rows: rowTotal,
+          reason: reason || 'union-partial',
+        };
+      };
+      const followers = await readList('followers');
+      const following = await readList('following');
       assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
       return Object.freeze({
         capturedAt: new Date(now()).toISOString(),
         followers: Object.freeze(followers.accounts),
         following: Object.freeze(following.accounts),
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
+        passes: Object.freeze({ followers: followers.passes, following: following.passes }),
+        rows: Object.freeze({ followers: followers.rows, following: following.rows }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         source: 'authenticated-instagram-web',
         userId,
@@ -13474,14 +13515,17 @@ localModules["extension/friend-watch.js"] = (() => {
 //   consecutive natural reads, so a single omitted row never becomes a claim.
 // - Partial reads keep the previous baseline and pending state untouched.
 
-const FRIEND_WATCH_SCHEMA = 1;
+// Schema 2: stored lists must be proven whole (unreleased schema-1 candidates
+// could save shuffled partial reads as baselines). Older state starts fresh.
+const FRIEND_WATCH_SCHEMA = 2;
 const MAX_WATCHED_FRIENDS = 5;
 const MAX_WATCHED_LIST = 5_000;
 const INTERVAL_CHOICES_HOURS = Object.freeze([2, 4, 6, 12, 24]);
 const DEFAULT_INTERVAL_HOURS = 6;
 const MAX_EVENTS = 500;
 const MAX_PENDING = 5_000;
-const NATURAL_REASONS = new Set(['pagination-complete', 'count-unverified']);
+// Proven whole: profile totals matched, or union passes covered every served row.
+const PROVEN_REASONS = new Set(['pagination-complete', 'union-complete']);
 const HOUR = 60 * 60_000;
 const MIN_RATE_LIMIT_WAIT = 15 * 60_000;
 const DEFAULT_RATE_LIMIT_WAIT = HOUR;
@@ -13535,7 +13579,7 @@ function normalizeList(value) {
     const username = name(value.names?.[key]);
     if (username) names[key] = username;
   }
-  return { ids, names, natural: value.natural === true, capturedAt: time(value.capturedAt) };
+  return { ids, names, natural: value.natural === true && value.proven === true, proven: value.proven === true, capturedAt: time(value.capturedAt) };
 }
 
 function normalizeEvent(value) {
@@ -13594,17 +13638,20 @@ function normalizeWatchState(value, accountKey) {
   };
 }
 
-// A read is natural when its traversal ended on Instagram's own terms and
-// every row carries a numeric ID that can be compared across reads.
-function observationFromList({ subject, list, accounts, reason }) {
+// A read is natural only when it is provably whole and every row carries a
+// numeric ID. Instagram can serve another account's list in a shifting order
+// that repeats some rows and silently omits as many others; such a read ends
+// "normally" but is not whole, so a single read counts only when every row it
+// served was unique.
+function observationFromList({ subject, list, accounts, reason, rows }) {
   const subjectId = id(subject?.id);
   const subjectName = name(subject?.username);
   if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
-  const rows = Array.isArray(accounts) ? accounts : [];
+  const served = Array.isArray(accounts) ? accounts : [];
   const ids = [];
   const names = {};
   let everyRowIdentified = true;
-  for (const row of rows) {
+  for (const row of served) {
     const rowId = id(row?.instagramId);
     const rowName = name(row?.username);
     if (!rowId || !rowName) { everyRowIdentified = false; continue; }
@@ -13616,7 +13663,8 @@ function observationFromList({ subject, list, accounts, reason }) {
     list,
     ids,
     names,
-    natural: NATURAL_REASONS.has(reason) && everyRowIdentified && ids.length <= MAX_WATCHED_LIST,
+    natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
+      && (PROVEN_REASONS.has(reason) || (reason === 'count-unverified' && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
   };
 }
@@ -13668,7 +13716,7 @@ function applyObservations(state, observations, { now }) {
       : [subject, party(otherId, observation.names[otherId] || previous?.names?.[otherId])]);
     if (!observation.natural) continue; // partial reads never move the baseline
     if (!previous || !previous.natural) {
-      next.lists[key] = { ids: observation.ids, names: observation.names, natural: true, capturedAt: now };
+      next.lists[key] = { ids: observation.ids, names: observation.names, natural: true, proven: true, capturedAt: now };
       continue;
     }
     const current = new Set(observation.ids);
@@ -13708,7 +13756,7 @@ function applyObservations(state, observations, { now }) {
     const ids = [...baseline].slice(0, MAX_WATCHED_LIST);
     const kept = {};
     for (const key2 of ids) if (names[key2]) kept[key2] = names[key2];
-    next.lists[key] = { ids, names: kept, natural: true, capturedAt: now };
+    next.lists[key] = { ids, names: kept, natural: true, proven: true, capturedAt: now };
   }
   next.events = next.events.slice(-MAX_EVENTS);
   return { state: next, events: fresh };
@@ -13842,7 +13890,7 @@ function createFriendWatch({
         state = { ...state, owner: { id: ownerId, username: viewer.username } };
         const owner = state.owner;
         for (const list of ['followers', 'following']) {
-          observations.push(observationFromList({ subject: owner, list, accounts: own[list], reason: own.reasons?.[list] }));
+          observations.push(observationFromList({ subject: owner, list, accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list] }));
         }
         for (const [index, friend] of state.watch.entries()) {
           if (active.signal.aborted) break;
@@ -13856,7 +13904,7 @@ function createFriendWatch({
             const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
             for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list] }));
+              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list] }));
             }
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
