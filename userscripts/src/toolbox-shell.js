@@ -2381,6 +2381,8 @@
         : `Scanning ${listType}… ${formatCount(found)} found so far.`);
   }
 
+  const HIDDEN_TAB_LIST_DETAIL = 'Instagram pauses list loading while this tab is hidden. Keep this Instagram tab visible; the read continues when it is.';
+
   function completedRelationshipScanDetail(result) {
     const complete = result?.complete?.followers === true && result?.complete?.following === true;
     return `Checked ${formatCount(result?.followers?.length)} followers and ${formatCount(result?.following?.length)} following — ${complete ? 'complete' : 'partial'}.`;
@@ -2509,6 +2511,10 @@
             setText('scan-detail', `Reading @${username}'s native Followers and Following lists. Stop mutual check cancels this read.`);
             return;
           }
+          if (progress.phase === 'native-reading' && progress.tabHidden === true) {
+            setText('scan-detail', HIDDEN_TAB_LIST_DETAIL);
+            return;
+          }
           if (progress.phase === 'cooldown') {
             const seconds = Math.ceil(progress.remainingMs / 1000);
             const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -2614,6 +2620,10 @@
           partialDetails.push(`${label}: a fresh exact profile total could not be verified.`);
         } else if (reason === 'native-list-truncated') {
           partialDetails.push(`${label}: the native list could not be read completely.`);
+        } else if (reason === 'native-tab-hidden') {
+          partialDetails.push(`${label}: Instagram paused loading while this tab was hidden. Keep the Instagram tab visible, then check again.`);
+        } else if (reason === 'native-scroll-limit') {
+          partialDetails.push(`${label}: the native list reached its bounded scroll budget before its end.`);
         }
       }
       if (result.identitySource === 'session-actor'
@@ -3301,6 +3311,9 @@
           onProgress(progress) {
             if (manualScanController !== controller || controller.signal.aborted
               || state.capture !== workspaceAtStart || location.pathname !== profilePath) return;
+            if (typeof progress.tabHidden === 'boolean') {
+              status(progress.tabHidden ? HIDDEN_TAB_LIST_DETAIL : `Scanning the open ${listType} list. Keep the dialog open.`);
+            }
             showScanProgress(listType, progress.found, false, false, progress.expectedCount,
               null, { kind: 'list' });
           },
