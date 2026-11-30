@@ -608,6 +608,7 @@
     const seenTokens = new Set();
     let nextMaxId = '';
     let pages = 0;
+    let rows = 0;
     let stagnantPages = 0;
     let instagramLimited = false;
     while (pages < maxPages && accounts.size < maxAccounts) {
@@ -648,6 +649,7 @@
       }
       instagramLimited ||= data.should_limit_list_of_followers === true;
       pages += 1;
+      rows += data.users.length;
       const beforePageCount = accounts.size;
       for (const user of data.users) {
         const accountUsername = normalizeUsername(user?.username);
@@ -708,6 +710,11 @@
           complete: countReconciled,
           expectedCount,
           pages,
+          rows,
+          // Only Instagram ending the list counts as finished. The stall guard,
+          // limit flags and a pending has_more stop reading without proving it.
+          naturalEnd: stagnantPages < 3 && !instagramLimited && data.has_more !== true
+            && (data.next_max_id === undefined || data.next_max_id === null || data.next_max_id === ''),
           reason: countReconciled
             ? 'pagination-complete'
             : instagramLimited
@@ -727,6 +734,8 @@
           complete: false,
           expectedCount,
           pages,
+          rows,
+          naturalEnd: false,
           reason: 'count-mismatch',
         };
       }
@@ -740,6 +749,8 @@
       complete: false,
       expectedCount,
       pages,
+      rows,
+      naturalEnd: false,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
     };
   }
@@ -920,6 +931,8 @@
         following: Object.freeze(following.accounts),
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
+        rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
+        ends: Object.freeze({ followers: followers.naturalEnd === true, following: following.naturalEnd === true }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
@@ -938,6 +951,124 @@
       if (deadline.timedOut() && error?.code === 'stopped') {
         throw Object.assign(relationshipError('time-limit', 'The follower check reached its 20-minute read limit.'),
           error.partialResult ? { partialResult: error.partialResult } : {});
+      }
+      throw error;
+    } finally {
+      deadline.cleanup();
+    }
+  }
+
+  // Friend Watch reads a friend only by the numeric ID that Instagram already
+  // returned in the signed-in account's own list rows. It never resolves a
+  // username, never opens a dialog, and uses the same allowlisted list GET,
+  // pacing, timeouts and stop handling as Mutual Checker. Totals are not
+  // available, so completeness is left to the caller's natural-end rules.
+  async function fetchRelationshipListsById({
+    clearTimer = clearTimeout,
+    fetchImpl = globalThis.fetch?.bind(globalThis),
+    maxAccounts = 5_000,
+    maxDurationMs = 15 * 60_000,
+    maxPasses = 6,
+    now = Date.now,
+    onProgress = null,
+    passGapMs = () => 1_500 + Math.floor(Math.max(0, Math.min(0.999999, Math.random())) * 1_500),
+    random = Math.random,
+    requestAttempts = RELATIONSHIP_REQUEST_ATTEMPTS,
+    requestTimeoutMs = RELATIONSHIP_REQUEST_TIMEOUT_MS,
+    retryBaseMs = RELATIONSHIP_RETRY_BASE_MS,
+    setTimer = setTimeout,
+    signal = null,
+    sleepImpl = relationshipDelay,
+    userId: requestedUserId,
+    username: requestedUsername,
+  } = {}) {
+    const username = normalizeUsername(requestedUsername);
+    const userId = normalizeObservedInstagramId(requestedUserId);
+    if (!username || !userId) {
+      throw relationshipError('invalid-username', 'Friend Watch needs an exact account and its numeric ID.');
+    }
+    if (String(location?.origin || '') !== INSTAGRAM_WEB_ORIGIN) {
+      throw relationshipError('wrong-origin', 'Open instagram.com before Friend Watch reads a list.');
+    }
+    if (typeof fetchImpl !== 'function') {
+      throw relationshipError('fetch-unavailable', 'This browser context cannot load Instagram follower data.');
+    }
+    const boundedAccounts = Math.max(1, Math.min(RELATIONSHIP_MAX_ACCOUNTS, Math.trunc(Number(maxAccounts) || 0)));
+    const boundedDuration = Math.max(1_000, Math.min(RELATIONSHIP_MAX_DURATION_MS, Math.trunc(Number(maxDurationMs) || 0)));
+    const deadline = relationshipRunDeadline(signal, boundedDuration, setTimer, clearTimer);
+    try {
+      const startedAt = now();
+      const common = {
+        clearTimer,
+        cooldown: null,
+        fetchImpl,
+        maxAccounts: boundedAccounts,
+        maxDurationMs: boundedDuration,
+        maxPages: RELATIONSHIP_MAX_PAGES,
+        now,
+        onProgress,
+        random,
+        requestAttempts: Math.max(1, Math.min(RELATIONSHIP_REQUEST_ATTEMPTS, Math.trunc(Number(requestAttempts) || 0))),
+        requestTimeoutMs: Math.max(1, Math.min(RELATIONSHIP_REQUEST_TIMEOUT_MS, Math.trunc(Number(requestTimeoutMs) || 0))),
+        retryBaseMs: Math.max(0, Math.min(5_000, Math.trunc(Number(retryBaseMs) || 0))),
+        setTimer,
+        signal: deadline.signal,
+        sleepImpl,
+        startedAt,
+        expectedCount: null,
+      };
+      // Instagram serves other accounts' lists as offset pages over an order
+      // that changes between requests: one traversal repeats some accounts and
+      // omits as many others, while its served row total stays the real size.
+      // Union whole traversals until every served row is accounted for.
+      const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      const readList = async (listType) => {
+        const union = new Map();
+        let rowTotal = null;
+        let passes = 0;
+        let pages = 0;
+        let reason = '';
+        while (passes < boundedPasses) {
+          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+          const traversal = await fetchRelationshipList(listType, userId, username, common);
+          passes += 1;
+          pages += traversal.pages;
+          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
+          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
+            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
+            break;
+          }
+          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
+          rowTotal = traversal.rows;
+          if (union.size === rowTotal) { reason = 'union-complete'; break; }
+          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+        }
+        return {
+          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
+          pages,
+          passes,
+          rows: rowTotal,
+          reason: reason || 'union-partial',
+        };
+      };
+      const followers = await readList('followers');
+      const following = await readList('following');
+      assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
+      return Object.freeze({
+        capturedAt: new Date(now()).toISOString(),
+        followers: Object.freeze(followers.accounts),
+        following: Object.freeze(following.accounts),
+        pages: Object.freeze({ followers: followers.pages, following: following.pages }),
+        passes: Object.freeze({ followers: followers.passes, following: following.passes }),
+        rows: Object.freeze({ followers: followers.rows, following: following.rows }),
+        reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
+        source: 'authenticated-instagram-web',
+        userId,
+        username,
+      });
+    } catch (error) {
+      if (deadline.timedOut() && error?.code === 'stopped') {
+        throw relationshipError('time-limit', 'Friend Watch reached its read time limit for this account.');
       }
       throw error;
     } finally {
@@ -2940,6 +3071,7 @@
     detectAuthenticatedUsername,
     enumerateSentDms,
     fetchFollowerComparison,
+    fetchRelationshipListsById,
     followerComparisonRecord,
     followerComparisonReport,
     followerComparisonSummary,

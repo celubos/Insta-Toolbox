@@ -1974,3 +1974,145 @@ test('viewer-age guidance appears only for a verified partial capture', () => {
   assert.equal(legacyRows.ageFilterGuidance, '');
   assert.equal(legacyRows.accountsCenterUrl, '');
 });
+
+test('Friend Watch reads a friend only by numeric ID through the allowlisted list route', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  const requests = [];
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'Friend_One', userId: '4242', sleepImpl: async () => {},
+    fetchImpl: async (input, options) => {
+      const url = new URL(input);
+      requests.push(url.pathname);
+      assert.equal(options.method, 'GET');
+      assert.equal(options.credentials, 'include');
+      return url.pathname.endsWith('/followers/')
+        ? response({ users: [{ username: 'a', pk: '1' }], has_more: false })
+        : response({ users: [{ username: 'b', pk: '2' }], has_more: false });
+    },
+  });
+  assert.deepEqual(requests, ['/api/v1/friendships/4242/followers/', '/api/v1/friendships/4242/following/'],
+    'no username lookup or profile request');
+  assert.equal(result.username, 'friend_one');
+  assert.equal(result.userId, '4242');
+  assert.equal(result.source, 'authenticated-instagram-web');
+  assert.deepEqual(Array.from(result.followers, row => row.instagramId), ['1']);
+  assert.deepEqual({ ...result.reasons }, { followers: 'union-complete', following: 'union-complete' },
+    'a single read whose served rows are all unique is whole');
+  assert.deepEqual({ ...result.rows }, { followers: 1, following: 1 });
+});
+
+test('Friend Watch refuses inexact input and surfaces rate limits and Stop without retrying', async () => {
+  for (const [username, userId] of [['friend', ''], ['friend', '0x1'], ['', '4242'], ['bad name!', '4242']]) {
+    const inspector = createInspector({ pathname: '/' });
+    let requests = 0;
+    await assert.rejects(inspector.fetchRelationshipListsById({ username, userId,
+      fetchImpl: async () => { requests += 1; return response({ users: [] }); } }), { code: 'invalid-username' });
+    assert.equal(requests, 0);
+  }
+  const limited = createInspector({ pathname: '/' });
+  let limitedRequests = 0;
+  await assert.rejects(limited.fetchRelationshipListsById({ username: 'friend', userId: '4242',
+    sleepImpl: async () => assert.fail('no in-run cooldown retry'),
+    fetchImpl: async () => { limitedRequests += 1; return { ...response({}, 429), headers: { get: () => '600' } }; } }),
+  error => error.code === 'rate-limited' && error.retryDelayMs === 600_000);
+  assert.equal(limitedRequests, 1);
+  const controller = new AbortController();
+  const stopped = createInspector({ pathname: '/' });
+  await assert.rejects(stopped.fetchRelationshipListsById({ username: 'friend', userId: '4242', signal: controller.signal,
+    fetchImpl: async () => { controller.abort(); return response({ users: [] }); } }), { code: 'stopped' });
+});
+
+// Live 2026-11-30: another account's followers came back as offset pages over a
+// shifting order. Every traversal served 166 rows but only 135-147 unique IDs;
+// unioning traversals reached 166 after about five passes.
+function shuffledListServer({ total = 30, pageSize = 10, missingPerPass = [6, 3, 1, 0] } = {}) {
+  let pass = -1;
+  const ids = Array.from({ length: total }, (_, index) => String(1000 + index));
+  return (url) => {
+    const offset = Number(url.searchParams.get('max_id') || 0);
+    if (offset === 0) pass += 1;
+    const missing = missingPerPass[Math.min(pass, missingPerPass.length - 1)];
+    const start = (pass * 4) % total;
+    const dropped = new Set(ids.slice(start, start + missing));
+    const kept = ids.filter(id => !dropped.has(id));
+    const order = [...kept, ...kept.slice(0, missing)];
+    const slice = order.slice(offset, offset + pageSize);
+    const next = offset + pageSize < total ? String(offset + pageSize) : undefined;
+    return response({ users: slice.map(id => ({ pk: id, username: `user_${id}` })), has_more: Boolean(next),
+      ...(next ? { next_max_id: next } : {}) });
+  };
+}
+
+test('Friend Watch unions shuffled traversals until every served row is accounted for', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  const followers = shuffledListServer();
+  const requests = [];
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      requests.push(url.pathname);
+      return url.pathname.endsWith('/followers/') ? followers(url) : response({ users: [], has_more: false });
+    },
+  });
+  assert.equal(result.reasons.followers, 'union-complete');
+  assert.equal(result.followers.length, 30);
+  assert.equal(result.rows.followers, 30);
+  assert.equal(result.passes.followers, 3, 'stops once the union covers every served row');
+  assert.ok(requests.every(path => /^\/api\/v1\/friendships\/4242\/(followers|following)\/$/.test(path)));
+});
+
+test('Friend Watch stays partial when passes run out or the served total changes', async () => {
+  const stubborn = createInspector({ pathname: '/' });
+  const never = shuffledListServer({ missingPerPass: [5] });
+  const partial = await stubborn.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0, maxPasses: 1,
+    fetchImpl: async (input) => { const url = new URL(input); return url.pathname.endsWith('/followers/') ? never(url) : response({ users: [] }); },
+  });
+  assert.equal(partial.reasons.followers, 'union-partial');
+  assert.ok(partial.followers.length < 30);
+
+  const growing = createInspector({ pathname: '/' });
+  let traversal = 0;
+  const changed = await growing.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (!url.pathname.endsWith('/followers/')) return response({ users: [] });
+      traversal += 1;
+      const size = traversal === 1 ? 3 : 4;
+      const users = Array.from({ length: size }, (_, index) => ({ pk: String(10 + (index % (size - 1))), username: `u${index % (size - 1)}` }));
+      return response({ users, has_more: false });
+    },
+  });
+  assert.equal(changed.reasons.followers, 'count-changed');
+});
+
+test('a traversal stopped by the stall guard never counts as whole', async () => {
+  const inspector = createInspector({ pathname: '/' });
+  // Three empty pages that still carry a cursor end the traversal early.
+  let page = 0;
+  const result = await inspector.fetchRelationshipListsById({
+    username: 'friend', userId: '4242', sleepImpl: async () => {}, passGapMs: () => 0,
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (!url.pathname.endsWith('/followers/')) return response({ users: [], has_more: false });
+      page += 1;
+      const users = page === 1 ? [{ pk: '1', username: 'a' }, { pk: '2', username: 'b' }] : [];
+      return response({ users, next_max_id: String(page * 2) });
+    },
+  });
+  assert.equal(result.reasons.followers, 'stalled');
+  assert.equal(result.followers.length, 2, 'what was read is kept, but not called whole');
+
+  const own = createInspector({ pathname: '/self_name/', headerUsername: 'self_name' });
+  const comparison = await own.fetchFollowerComparison({ username: 'self_name', sleepImpl: async () => {},
+    fetchImpl: async (input) => {
+      const url = new URL(input);
+      if (url.pathname.includes('topsearch')) return response({ users: [{ user: { username: 'self_name', pk: '7' } }] });
+      if (url.pathname === '/api/v1/users/web_profile_info/') return profileResponse({ followers: 2, following: 0, id: '7', username: 'self_name' });
+      if (url.pathname.endsWith('/following/')) return response({ users: [], has_more: false });
+      return response({ users: [{ pk: '1', username: 'a' }, { pk: '2', username: 'b' }], has_more: false });
+    } });
+  assert.deepEqual({ ...comparison.ends }, { followers: true, following: true }, 'lists Instagram ended report a natural end');
+});
