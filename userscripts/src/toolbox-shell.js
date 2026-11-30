@@ -2206,7 +2206,7 @@
     return {
       tone: 'ready',
       title: 'Instagram open',
-      detail: 'Enter a username to compare Followers and Following. This check does not change the account.',
+      detail: 'Check mutuals compares your own Followers and Following, or enter another username. This check does not change the account.',
     };
   }
 
@@ -4114,15 +4114,26 @@
     });
     friendWatch.start();
   }
-  if (location.hash === `#${CONFIRM_TOTALS_HASH}`) {
+  // Instagram renders the signed-in navigation after this script mounts, so
+  // wait (bounded) until the own account is provable on this same profile.
+  function confirmTotalsOnArrival({ setTimer = setTimeout, now = Date.now } = {}) {
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
-    const own = engine.detectAuthenticatedUsername?.() || '';
-    if (own && engine.normalizeUsername(location.pathname) === own) {
-      const input = query('[data-role="checker-username"]');
-      if (input) input.value = '';
-      setTimeout(() => { void checkAccountRelationships(); }, 1_500);
-    }
+    const profile = engine.normalizeUsername?.(location.pathname) || '';
+    const deadline = now() + 20_000;
+    const confirmTotals = () => {
+      if (!profile || engine.normalizeUsername(location.pathname) !== profile) return;
+      const own = engine.detectAuthenticatedUsername?.() || '';
+      if (own === profile) {
+        const input = query('[data-role="checker-username"]');
+        if (input) input.value = '';
+        void checkAccountRelationships();
+      } else if (now() < deadline) {
+        setTimer(confirmTotals, 500);
+      }
+    };
+    setTimer(confirmTotals, 1_500);
   }
+  if (location.hash === `#${CONFIRM_TOTALS_HASH}`) confirmTotalsOnArrival();
   if (globalThis.InstaToolboxInboxPanel) {
     const inspectInboxAccount = () => {
       const value = globalThis.InstaToolboxInstagramViewer.inspect({ document, location });

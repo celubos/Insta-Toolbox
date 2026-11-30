@@ -401,3 +401,48 @@ test('a check you start pauses a background Friend Watch read instead of refusin
   assert.ok(f.request(), 'the mutual check started');
   f.reject(Object.assign(new Error('stop for the test'), { code: 'stopped' })); await pending;
 });
+
+test('the confirm-totals link waits for the signed-in navigation, then checks the own profile once', () => {
+  const timers = [], replaced = [];
+  let clock = 0, checks = 0, viewer = '';
+  const fields = { 'checker-username': { value: 'previous.input' } };
+  const context = vm.createContext({
+    Date, location: { pathname: '/fixture.owner/', search: '' },
+    history: { state: null, replaceState: (_state, _title, url) => replaced.push(url) },
+    engine: { normalizeUsername: value => String(value || '').replace(/^\/+|\/+$/g, '').toLowerCase(),
+      detectAuthenticatedUsername: () => viewer },
+    query: selector => fields[selector.match(/data-role="([^"]+)"/)?.[1]] || null,
+    checkAccountRelationships: async () => { checks += 1; },
+  });
+  vm.runInContext(functionSource('confirmTotalsOnArrival'), context);
+  const options = { setTimer: (callback, delay) => timers.push({ callback, delay }), now: () => clock };
+  const tick = step => { clock += step; timers.shift().callback(); };
+
+  context.confirmTotalsOnArrival(options);
+  assert.deepEqual(replaced, ['/fixture.owner/'], 'the one-time hash is removed immediately');
+  tick(1_500);
+  assert.equal(checks, 0, 'no check before Instagram shows the signed-in account');
+  assert.equal(timers.length, 1, 'keeps waiting for the navigation');
+  viewer = 'fixture.owner';
+  tick(500);
+  assert.equal(checks, 1, 'the confirming check starts without another click');
+  assert.equal(fields['checker-username'].value, '', 'the check targets the signed-in account');
+  assert.equal(timers.length, 0);
+
+  // Another signed-in account never checks this profile, and waiting is bounded.
+  clock = 0; viewer = 'someone.else';
+  context.confirmTotalsOnArrival(options);
+  let polls = 0;
+  while (timers.length) { tick(polls ? 500 : 1_500); polls += 1; }
+  assert.equal(checks, 1);
+  assert.ok(polls > 1 && polls <= 40, `bounded wait (${polls} polls)`);
+
+  // Leaving the profile before the account is shown cancels the check.
+  clock = 0; viewer = '';
+  context.confirmTotalsOnArrival(options);
+  tick(1_500);
+  context.location.pathname = '/other.account/'; viewer = 'fixture.owner';
+  tick(500);
+  assert.equal(checks, 1);
+  assert.equal(timers.length, 0);
+});
