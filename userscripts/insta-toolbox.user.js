@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Insta Toolbox
 // @namespace    https://github.com/slaveofsolace/Insta-Toolbox
-// @version      4.6.1
+// @version      4.6.2
 // @description  Mutual Checker, Presence, and DM Unsend on Instagram.
 // @author       @slaveofsolace
 // @homepageURL  https://github.com/slaveofsolace/Insta-Toolbox
@@ -3561,6 +3561,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
   const RELATIONSHIP_REQUEST_TIMEOUT_MS = 20_000;
   const RELATIONSHIP_REQUEST_ATTEMPTS = 3;
   const RELATIONSHIP_RETRY_BASE_MS = 1_000;
+  const RELATIONSHIP_MAX_PASSES = 6;
   let pendingRelationshipCooldown = null;
 
   function normalizeUsername(value) {
@@ -3766,7 +3767,8 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     else sourceSignal?.addEventListener?.('abort', stop, { once: true });
     const timer = setTimer(() => {
       timedOut = true;
-      controller.abort();
+      // The reason lets readers label retained rows as a deadline, not a Stop.
+      controller.abort(relationshipError('time-limit', 'The follower check reached its 20-minute read limit.'));
     }, maxDurationMs);
     return Object.freeze({
       cleanup() {
@@ -4123,6 +4125,10 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     let nextMaxId = '';
     let pages = 0;
     let rows = 0;
+    // Rows Instagram withheld after cutting a page: the offset cursor advanced
+    // further than the rows it served (observed live for hidden accounts).
+    let withheld = 0;
+    let lastOffset = 0;
     let stagnantPages = 0;
     let instagramLimited = false;
     while (pages < maxPages && accounts.size < maxAccounts) {
@@ -4214,17 +4220,23 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       }));
       const sortedAccounts = () => [...accounts.values()]
         .sort((left, right) => left.username.localeCompare(right.username));
-      const candidateToken = stagnantPages >= 3 ? null : data.next_max_id;
+      // The stagnation guard ends the read itself; Instagram still supplied a
+      // cursor, so that stop must never be reported as a missing cursor.
+      const stagnantStop = stagnantPages >= 3;
+      const unreconciledReason = Number.isSafeInteger(expectedCount) ? 'count-mismatch' : 'count-unverified';
+      const candidateToken = stagnantStop ? null : data.next_max_id;
       if (candidateToken === undefined || candidateToken === null || candidateToken === '') {
         const countReconciled = Number.isSafeInteger(expectedCount)
           && accounts.size === expectedCount && !instagramLimited
-          && data.has_more !== true && stagnantPages < 3;
+          && data.has_more !== true && !stagnantStop;
         return {
           accounts: sortedAccounts(),
           complete: countReconciled,
           expectedCount,
           pages,
           rows,
+          withheld,
+          lastOffset,
           // Only Instagram ending the list counts as finished. The stall guard,
           // limit flags and a pending has_more stop reading without proving it.
           naturalEnd: stagnantPages < 3 && !instagramLimited && data.has_more !== true
@@ -4233,11 +4245,15 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
             ? 'pagination-complete'
             : instagramLimited
               ? 'instagram-limited-list'
-              : data.has_more === true
+              : data.has_more === true && !stagnantStop
                 ? 'cursor-missing'
-                : Number.isSafeInteger(expectedCount) ? 'count-mismatch' : 'count-unverified',
+                : unreconciledReason,
         };
       }
+      const offsetStep = /^\d{1,9}$/.test(String(candidateToken)) && /^\d{0,9}$/.test(nextMaxId)
+        ? Number(candidateToken) - Number(nextMaxId || 0) : null;
+      if (Number.isSafeInteger(offsetStep) && offsetStep > data.users.length) withheld += offsetStep - data.users.length;
+      lastOffset = Number.isSafeInteger(offsetStep) ? Number(candidateToken) : lastOffset;
       nextMaxId = String(candidateToken);
       if (!nextMaxId || nextMaxId.length > 500) {
         throw relationshipError('invalid-pagination', `Instagram returned an unsafe ${listType} pagination token.`);
@@ -4249,8 +4265,10 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           expectedCount,
           pages,
           rows,
+          withheld,
+          lastOffset,
           naturalEnd: false,
-          reason: 'count-mismatch',
+          reason: unreconciledReason,
         };
       }
       seenTokens.add(nextMaxId);
@@ -4264,8 +4282,100 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       expectedCount,
       pages,
       rows,
+      withheld,
+      lastOffset,
       naturalEnd: false,
       reason: accounts.size >= maxAccounts ? 'account-limit' : 'page-limit',
+    };
+  }
+
+  function relationshipUnionState(expectedCount) {
+    return {
+      expectedCount, union: new Map(), usernames: new Map(), rows: null, passes: 0, pages: 0,
+      natural: true, changed: false, last: null, lastPassMs: 0, open: true,
+      withheld: 0, lastOffset: null, lastGain: 0,
+    };
+  }
+
+  // Adds one whole traversal to a list's union. A re-read is useful only while
+  // every traversal ended naturally with the same served row total and the
+  // union is still short of both that total and any exact profile total.
+  function recordRelationshipPass(state, traversal, elapsedMs) {
+    state.passes += 1;
+    state.pages += traversal.pages;
+    state.last = traversal;
+    state.lastPassMs = Math.max(0, Number(elapsedMs) || 0);
+    const unionBefore = state.union.size;
+    for (const account of traversal.accounts) {
+      const nameKey = `username:${account.username}`;
+      const owner = state.usernames.get(account.username);
+      if (!account.instagramId) {
+        if (owner) continue;
+        state.union.set(nameKey, account);
+        state.usernames.set(account.username, nameKey);
+        continue;
+      }
+      const idKey = `id:${account.instagramId}`;
+      if (owner === nameKey) state.union.delete(nameKey);
+      const previous = state.union.get(idKey);
+      if (previous && previous.username !== account.username
+        && state.usernames.get(previous.username) === idKey) state.usernames.delete(previous.username);
+      state.union.set(idKey, account);
+      state.usernames.set(account.username, idKey);
+    }
+    state.lastGain = state.union.size - unionBefore;
+    if (traversal.naturalEnd !== true) { state.natural = false; state.open = false; return; }
+    const withheld = Math.max(0, Number(traversal.withheld) || 0);
+    state.withheld = Math.max(state.withheld, withheld);
+    // Instagram can drop hidden accounts from a page after cutting it, so the
+    // served row total then varies between reads and proves nothing. Judge a
+    // changed list by its page offsets instead, and never claim every listed
+    // account was read; re-read only while a whole read still finds someone new.
+    if (state.withheld > 0) {
+      const offset = Number.isSafeInteger(traversal.lastOffset) ? traversal.lastOffset : null;
+      if (state.lastOffset !== null && offset !== null && offset !== state.lastOffset) {
+        state.changed = true; state.open = false; return;
+      }
+      state.lastOffset = offset ?? state.lastOffset;
+      state.rows = Math.max(state.rows ?? 0, traversal.rows);
+      if ((state.passes > 1 && state.lastGain === 0)
+        || (Number.isSafeInteger(state.expectedCount) && state.union.size === state.expectedCount)) state.open = false;
+      return;
+    }
+    if (state.rows !== null && traversal.rows !== state.rows) { state.changed = true; state.open = false; return; }
+    state.rows = traversal.rows;
+    state.lastOffset = Number.isSafeInteger(traversal.lastOffset) ? traversal.lastOffset : state.lastOffset;
+    if (state.union.size > state.rows) { state.changed = true; state.open = false; return; }
+    if (state.union.size === state.rows
+      || (Number.isSafeInteger(state.expectedCount) && state.union.size === state.expectedCount)) state.open = false;
+  }
+
+  function finishRelationshipUnion(state) {
+    const traversal = state.last;
+    const accounts = [...state.union.values()].sort((left, right) => left.username.localeCompare(right.username));
+    const base = { accounts, expectedCount: state.expectedCount, pages: state.pages, passes: state.passes };
+    if (!state.natural) {
+      // Instagram or a reader bound ended a traversal early: keep its reason.
+      return { ...base, complete: false, listed: false, naturalEnd: false,
+        rows: state.rows ?? traversal.rows ?? null, reason: traversal.reason };
+    }
+    // `listed`: every row Instagram served to this viewer is accounted for.
+    // The profile counter can still include accounts Instagram does not list.
+    // Withheld rows make that unprovable, so such a list is never `listed`.
+    const listed = !state.changed && state.withheld === 0 && state.union.size === state.rows;
+    const complete = !state.changed && Number.isSafeInteger(state.expectedCount)
+      && state.union.size === state.expectedCount;
+    return {
+      ...base,
+      complete,
+      listed,
+      naturalEnd: true,
+      rows: state.rows,
+      withheld: state.withheld,
+      reason: state.changed ? 'count-changed'
+        : complete ? 'pagination-complete'
+          : listed ? (Number.isSafeInteger(state.expectedCount) ? 'count-mismatch' : 'count-unverified')
+            : state.withheld > 0 ? 'instagram-withheld-rows' : 'union-partial',
     };
   }
 
@@ -4276,9 +4386,11 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     maxAccounts = RELATIONSHIP_MAX_ACCOUNTS,
     maxDurationMs = RELATIONSHIP_MAX_DURATION_MS,
     maxPages = RELATIONSHIP_MAX_PAGES,
+    maxPasses = RELATIONSHIP_MAX_PASSES,
     now = Date.now,
     onNativeReadContext = null,
     onProgress = null,
+    passGapMs = null,
     random = Math.random,
     requestAttempts = RELATIONSHIP_REQUEST_ATTEMPTS,
     requestTimeoutMs = RELATIONSHIP_REQUEST_TIMEOUT_MS,
@@ -4304,6 +4416,13 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     const boundedAttempts = Math.max(1, Math.min(RELATIONSHIP_REQUEST_ATTEMPTS, Math.trunc(Number(requestAttempts) || 0)));
     const boundedRequestTimeout = Math.max(1, Math.min(RELATIONSHIP_REQUEST_TIMEOUT_MS, Math.trunc(Number(requestTimeoutMs) || 0)));
     const boundedRetryBase = Math.max(0, Math.min(5_000, Math.trunc(Number(retryBaseMs) || 0)));
+    const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+    const boundedPassGap = () => {
+      const value = typeof passGapMs === 'function'
+        ? Number(passGapMs())
+        : 1_500 + Math.floor(Math.max(0, Math.min(0.999999, random())) * 1_500);
+      return Math.max(0, Math.min(10_000, Math.trunc(value) || 0));
+    };
     const deadline = relationshipRunDeadline(signal, boundedDuration, setTimer, clearTimer);
     const runSignal = deadline.signal;
     try {
@@ -4360,15 +4479,30 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           resolution = Object.freeze({ userId: actor.userId, subjectInstagramId: actor.userId, identitySource: 'session-actor' });
         } else {
           if (allowNativeListFallback !== true) throw error;
-          return await collectNativeFollowerComparison({ ...common, username });
+          // Another account on its own open profile: learn the numeric ID its
+          // exact native dialogs request, then read the list route by that ID.
+          // Without a single agreeing ID, read the native dialogs as before.
+          const viewerAtBinding = detectAuthenticatedUsername();
+          const dialogBinding = openProfileCounts && viewerAtBinding
+            ? await collectNativeFollowerComparison({ ...common, username, mode: 'bind' }) : null;
+          if (!dialogBinding?.userId) return await collectNativeFollowerComparison({ ...common, username });
+          resolution = Object.freeze({ userId: dialogBinding.userId, subjectInstagramId: dialogBinding.userId,
+            identitySource: 'native-dialog-request', viewer: viewerAtBinding });
         }
       }
       const { userId } = resolution;
       const sessionBound = resolution.identitySource === 'session-actor';
-      // The retired profile GET cannot supply totals for a session-bound
-      // check; only the exact open profile header can. Without it the lists
-      // are read but never called complete.
-      const countsFromProfileRoute = !openProfileCounts && !sessionBound;
+      const dialogBound = resolution.identitySource === 'native-dialog-request';
+      const assertBindingUnchanged = () => {
+        if (sessionBound) assertSessionActorUnchanged(username, userId);
+        if (dialogBound && detectAuthenticatedUsername() !== resolution.viewer) {
+          throw relationshipError('profile-mismatch', 'The signed-in account changed or could not be re-verified during the check.');
+        }
+      };
+      // The retired profile GET cannot supply totals for a session- or
+      // dialog-bound check; only the exact open profile header can. Without it
+      // the lists are read but never called complete.
+      const countsFromProfileRoute = !openProfileCounts && !sessionBound && !dialogBound;
       onProgress?.(Object.freeze({ found: 0, listType: null, pages: 0, phase: 'verifying-profile', username }));
       const profileCountsAtStart = openProfileCounts || (countsFromProfileRoute
         ? await resolveRelationshipProfileCounts(username, userId, {
@@ -4392,17 +4526,65 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       const noDisagreement = Object.freeze({ followers: false, following: false });
       const countDisagreementAtStart = profileCountsAtStart
         ? exactProfileCountDisagreement(username, profileCountsAtStart) : noDisagreement;
-      const followersTraversal = await fetchRelationshipList('followers', userId, username, {
-        ...common,
-        expectedCount: profileCountsAtStart?.followers ?? null,
-      });
-      if (sessionBound) assertSessionActorUnchanged(username, userId);
-      const followingTraversal = await fetchRelationshipList('following', userId, username, {
-        ...common,
-        expectedCount: profileCountsAtStart?.following ?? null,
-      });
+      // Instagram can serve a list as offset pages over an order that changes
+      // between requests: one traversal serves every row but repeats some
+      // accounts and omits as many others. Read each list once, then re-read
+      // only lists whose unique accounts fall short of the rows Instagram
+      // served, and union them until every served row is accounted for.
+      const unions = {
+        followers: relationshipUnionState(profileCountsAtStart?.followers ?? null),
+        following: relationshipUnionState(profileCountsAtStart?.following ?? null),
+      };
+      const readPass = async (listType, recheck = false) => {
+        const state = unions[listType];
+        const passStartedAt = now();
+        const unionBefore = state.union.size;
+        const traversal = await fetchRelationshipList(listType, userId, username, {
+          ...common,
+          expectedCount: state.expectedCount,
+          onProgress: recheck && onProgress ? (event) => onProgress(Object.freeze(event?.phase === 'loading'
+            ? { ...event, phase: 'rechecking', found: unionBefore, pass: state.passes + 1, maxPasses: boundedPasses, rows: state.rows }
+            : event)) : onProgress,
+        });
+        recordRelationshipPass(state, traversal, now() - passStartedAt);
+        assertBindingUnchanged();
+      };
+      await readPass('followers');
+      await readPass('following');
+      // Leave room to revalidate totals; never start a pass that cannot finish.
+      const passFits = (state) => now() + 3_000 + Math.ceil(state.lastPassMs * 1.25) + 15_000
+        < startedAt + boundedDuration;
+      for (let round = 1; round < boundedPasses; round += 1) {
+        const pending = ['followers', 'following'].filter(type => unions[type].open);
+        if (!pending.length) break;
+        let interrupted = false;
+        for (const listType of pending) {
+          const state = unions[listType];
+          if (!passFits(state)) { state.open = false; continue; }
+          onProgress?.(Object.freeze({
+            expectedCount: state.expectedCount, found: state.union.size, listType, maxPasses: boundedPasses,
+            pages: state.pages, pass: state.passes + 1, phase: 'rechecking', rows: state.rows, username,
+          }));
+          try {
+            await sleepImpl(boundedPassGap(), runSignal);
+            await readPass(listType, true);
+          } catch (error) {
+            // A rate limit or failed page during a re-read keeps what earlier
+            // passes proved or found; it never discards the first reads.
+            if (!['rate-limited', 'request-timeout'].includes(error?.code) || runSignal.aborted) throw error;
+            interrupted = true;
+            break;
+          }
+        }
+        if (interrupted) {
+          for (const type of ['followers', 'following']) unions[type].open = false;
+          break;
+        }
+      }
+      const followersTraversal = finishRelationshipUnion(unions.followers);
+      const followingTraversal = finishRelationshipUnion(unions.following);
       assertRelationshipRunActive(runSignal, startedAt, now, boundedDuration);
-      if (sessionBound) assertSessionActorUnchanged(username, userId);
+      assertBindingUnchanged();
       onProgress?.(Object.freeze({
         found: followersTraversal.accounts.length + followingTraversal.accounts.length,
         listType: null,
@@ -4447,10 +4629,13 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         rows: Object.freeze({ followers: followers.rows ?? null, following: following.rows ?? null }),
         ends: Object.freeze({ followers: followers.naturalEnd === true, following: following.naturalEnd === true }),
+        passes: Object.freeze({ followers: followers.passes, following: following.passes }),
+        listed: Object.freeze({ followers: followers.listed === true, following: following.listed === true }),
+        withheld: Object.freeze({ followers: followers.withheld ?? 0, following: following.withheld ?? 0 }),
         source: 'authenticated-instagram-web',
         userId,
         ...(resolution.subjectInstagramId ? { subjectInstagramId: resolution.subjectInstagramId } : {}),
-        ...(sessionBound ? { identitySource: 'session-actor' } : {}),
+        ...(sessionBound || dialogBound ? { identitySource: resolution.identitySource } : {}),
         username,
       });
       onProgress?.(Object.freeze({
@@ -4536,33 +4721,27 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       // omits as many others, while its served row total stays the real size.
       // Union whole traversals until every served row is accounted for.
       const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      // The same union rules as Mutual Checker: re-read only lists that every
+      // read ended naturally, and never call a list whole when Instagram
+      // withheld rows after cutting a page (hidden accounts make served row
+      // totals vary, so they prove nothing).
       const readList = async (listType) => {
-        const union = new Map();
-        let rowTotal = null;
-        let passes = 0;
-        let pages = 0;
-        let reason = '';
-        while (passes < boundedPasses) {
-          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+        const state = relationshipUnionState(null);
+        while (state.passes < boundedPasses) {
+          if (state.passes > 0) await sleepImpl(passGapMs(), deadline.signal);
           const traversal = await fetchRelationshipList(listType, userId, username, common);
-          passes += 1;
-          pages += traversal.pages;
-          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
-          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
-            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
-            break;
-          }
-          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
-          rowTotal = traversal.rows;
-          if (union.size === rowTotal) { reason = 'union-complete'; break; }
-          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+          recordRelationshipPass(state, traversal, 0);
+          if (!state.open) break;
         }
+        const read = finishRelationshipUnion(state);
         return {
-          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
-          pages,
-          passes,
-          rows: rowTotal,
-          reason: reason || 'union-partial',
+          accounts: read.accounts,
+          pages: read.pages,
+          passes: read.passes,
+          rows: read.rows,
+          withheld: read.withheld ?? 0,
+          reason: read.listed ? 'union-complete'
+            : !read.naturalEnd && read.reason === 'count-unverified' ? 'stalled' : read.reason,
         };
       };
       const followers = await readList('followers');
@@ -4575,6 +4754,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         passes: Object.freeze({ followers: followers.passes, following: following.passes }),
         rows: Object.freeze({ followers: followers.rows, following: following.rows }),
+        withheld: Object.freeze({ followers: followers.withheld, following: following.withheld }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         source: 'authenticated-instagram-web',
         userId,
@@ -4593,12 +4773,20 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
   function normalizeFollowerDiagnostics(value) {
     const reasons = new Set(['pagination-complete', 'instagram-limited-list', 'cursor-missing',
       'count-mismatch', 'count-unverified', 'count-changed', 'profile-count-disagreement', 'account-limit', 'page-limit',
-      'native-list-complete', 'native-list-truncated', 'stopped', 'native-context-changed', 'native-list-loading-timeout']);
+      'native-list-complete', 'native-list-truncated', 'stopped', 'native-context-changed', 'native-list-loading-timeout',
+      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial', 'instagram-withheld-rows']);
     const count = (number) => Number.isSafeInteger(number) && number >= 0 ? number : null;
+    const types = ['followers', 'following'];
     return {
-      expectedCounts: Object.fromEntries(['followers', 'following'].map((type) => [type, count(value?.expectedCounts?.[type])])),
-      pages: Object.fromEntries(['followers', 'following'].map((type) => [type, count(value?.pages?.[type])])),
-      reasons: Object.fromEntries(['followers', 'following'].map((type) => [type, reasons.has(value?.reasons?.[type]) ? value.reasons[type] : ''])),
+      expectedCounts: Object.fromEntries(types.map((type) => [type, count(value?.expectedCounts?.[type])])),
+      pages: Object.fromEntries(types.map((type) => [type, count(value?.pages?.[type])])),
+      reasons: Object.fromEntries(types.map((type) => [type, reasons.has(value?.reasons?.[type]) ? value.reasons[type] : ''])),
+      // Rows Instagram served (repeats included), whole reads unioned, and
+      // whether every served row was accounted for. Never a completeness claim.
+      rows: Object.fromEntries(types.map((type) => [type, count(value?.rows?.[type])])),
+      passes: Object.fromEntries(types.map((type) => [type, count(value?.passes?.[type])])),
+      listed: Object.fromEntries(types.map((type) => [type, value?.listed?.[type] === true
+        && count(value?.rows?.[type]) !== null])),
     };
   }
 
@@ -4626,8 +4814,26 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         stopped: 'The native read was stopped; this is a partial capture.',
         'native-context-changed': 'The native profile or list changed during the read.',
         'native-list-loading-timeout': 'The native list did not finish its initial loading before the read deadline.',
+        'time-limit': 'The 20-minute read limit was reached before this list finished.',
+        'native-scroll-limit': 'The native list reached its bounded scroll budget before its end.',
+        'native-tab-hidden': 'Instagram paused loading while this tab was hidden. Keep the Instagram tab visible, then retry.',
+        'union-partial': 'Instagram repeats some accounts and omits others on each read of this list; re-reads did not account for every served row.',
+        'instagram-withheld-rows': 'Instagram withheld some rows of this list from you on every read (hidden accounts) and repeats or omits others, so it cannot be proven whole.',
       };
-      return [`${label}: ${count}. ${explanations[reason]}`];
+      const rows = diagnostics.rows[type];
+      const passes = diagnostics.passes[type];
+      const reread = passes > 1 ? ` across ${passes} reads` : '';
+      if (diagnostics.listed[type] && reason === 'count-mismatch') {
+        return [`${label}: ${count}. Every account Instagram listed (${rows.toLocaleString('en-US')}) was read${reread}; the profile counter can include accounts Instagram does not list to you.`];
+      }
+      const note = diagnostics.listed[type] && reason === 'count-unverified'
+        ? ` Every account Instagram listed (${rows.toLocaleString('en-US')}) was read${reread}.`
+        : reason === 'union-partial' && rows !== null
+          ? ` ${found.toLocaleString('en-US')} of ${rows.toLocaleString('en-US')} served rows were accounted for${reread}.`
+          : reason === 'instagram-withheld-rows' && passes > 1
+            ? ` ${found.toLocaleString('en-US')} found${reread}.`
+            : '';
+      return [`${label}: ${count}. ${explanations[reason]}${note}`];
     });
   }
 
@@ -4642,6 +4848,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     ));
     const knownReason = ['followers', 'following'].some((type) => [
       'instagram-limited-list', 'cursor-missing', 'count-changed', 'profile-count-disagreement', 'account-limit', 'page-limit',
+      'time-limit', 'native-scroll-limit', 'native-tab-hidden', 'union-partial', 'instagram-withheld-rows',
     ].includes(workspace?.reasons?.[type]));
     return {
       available,
@@ -5926,7 +6133,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
   // Scrolls the open followers/following dialog to enumerate the full list.
   // Read-only: it only scrolls an already-open list and reads rendered rows.
   async function collectAccountList({ maxScrolls = 1_200, settleMs = 500, listType = '', signal, onProgress,
-    validateContext = null, initialReadinessMs = 0, initialReadinessDeadline = null } = {}) {
+    validateContext = null, initialReadinessMs = 0, initialReadinessDeadline = null, hiddenWaitMs = 120_000 } = {}) {
     const session = inspectSession();
     if (session.sessionExpired || session.challenge || session.actionBlocked || session.rateLimited) {
       return { ...session, accounts: [], complete: false, reason: 'session-stop' };
@@ -6060,6 +6267,20 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     };
     let complete = false;
     let stagnantRounds = 0;
+    // Hidden tabs get no rendering steps, so Instagram's scroll and
+    // intersection callbacks cannot request the next page. Quiet rounds then
+    // prove nothing: wait (bounded) for the tab instead of ending the list.
+    const hiddenBudgetMs = Math.max(0, Math.min(RELATIONSHIP_MAX_DURATION_MS, Math.trunc(Number(hiddenWaitMs) || 0)));
+    const pageHidden = () => document.visibilityState === 'hidden';
+    let hiddenSince = null;
+    let reportedHidden = false;
+    let endedHidden = false;
+    let budgetExhausted = false;
+    const reportHidden = (hidden) => {
+      if (hidden === reportedHidden || signal?.aborted) return;
+      reportedHidden = hidden;
+      onProgress?.({ listType: observedListType, found: accounts.size, expectedCount: expectedCountAtStart, tabHidden: hidden });
+    };
     const scan = async () => {
       if (!harvest() || !currentContext()) return;
       if (readinessMs && !await awaitInitialReadiness()) return;
@@ -6069,9 +6290,21 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         scroller.scrollTop = 0;
         await settle(settleMs);
       }
-      for (let round = 0; round < maxScrolls; round += 1) {
+      for (let round = 0; round < maxScrolls;) {
         const context = currentContext();
         if (!context) return;
+        if (pageHidden()) {
+          hiddenSince ??= Date.now();
+          reportHidden(true);
+          if (Date.now() - hiddenSince >= hiddenBudgetMs) { endedHidden = true; return; }
+          stagnantRounds = 0;
+          // Waiting for the tab does not spend the bounded scroll budget.
+          await settle(Math.max(25, settleMs));
+          continue;
+        }
+        hiddenSince = null;
+        reportHidden(false);
+        round += 1;
         const currentRoot = context.dialog;
         const currentScroller = scrollableWithin(currentRoot);
         if (currentRoot !== root || currentScroller !== scroller) {
@@ -6129,7 +6362,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
 
         const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
         const grew = accounts.size > beforeCount || scroller.scrollHeight > beforeHeight;
-        stagnantRounds = grew || loading ? 0 : stagnantRounds + 1;
+        stagnantRounds = grew || loading || pageHidden() ? 0 : stagnantRounds + 1;
         if (atBottom && !loading
           && Number.isSafeInteger(expectedCountAtStart)
           && accounts.size === expectedCountAtStart) {
@@ -6140,6 +6373,8 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         // of quiet rounds does not mean the end. Be patient before concluding.
         if (atBottom && !loading && stagnantRounds >= 10) return;
       }
+      // The bounded scroll budget ended the read, not the list or Instagram.
+      budgetExhausted = true;
     };
     try { await scan(); }
     catch (error) {
@@ -6169,20 +6404,61 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       capturedAt: new Date().toISOString(),
       reason: stopReason || (countChanged
         ? 'list-count-changed'
-        : latestCountUnverified
-          ? 'list-count-unverified'
-          : countMismatch
-            ? 'list-count-mismatch'
-            : complete
-              ? 'list-complete'
-              : 'list-truncated'),
+        : endedHidden && !complete
+          ? 'list-tab-hidden'
+          : latestCountUnverified
+            ? 'list-count-unverified'
+            : budgetExhausted && !complete
+              ? 'list-scroll-limit'
+              : countMismatch
+                ? 'list-count-mismatch'
+                : complete
+                  ? 'list-complete'
+                  : 'list-truncated'),
     };
+  }
+
+  // Watches only the URLs of list requests this page itself makes. Instagram's
+  // own Followers/Following dialog requests the subject's list by numeric ID.
+  function observeFriendshipListRequests() {
+    const Observer = globalThis.PerformanceObserver;
+    const clock = globalThis.performance;
+    if (typeof Observer !== 'function' || typeof clock?.now !== 'function') return null;
+    const entries = [];
+    let observer;
+    try {
+      observer = new Observer((list) => { for (const entry of list.getEntries()) entries.push(entry); });
+      observer.observe({ type: 'resource', buffered: false });
+    } catch { return null; }
+    return Object.freeze({
+      now: () => clock.now(),
+      ids(listType, since) {
+        const ids = new Set();
+        for (const entry of entries) {
+          if (!(Number(entry?.startTime) >= since)) continue;
+          let url;
+          try { url = new URL(String(entry?.name || '')); } catch { continue; }
+          if (url.origin !== INSTAGRAM_WEB_ORIGIN) continue;
+          const match = url.pathname.match(/^\/api\/v1\/friendships\/([1-9]\d{0,29})\/(followers|following)\/?$/);
+          if (match && match[2] === listType) ids.add(match[1]);
+        }
+        return ids;
+      },
+      disconnect() { try { observer.disconnect(); } catch { /* already gone */ } },
+    });
   }
 
   // Used by explicit userscript native reads after both existing lookup GETs
   // explicitly retire. These are native reads, never authenticated API evidence.
+  // `mode: 'bind'` opens each exact list only to learn the numeric ID that
+  // Instagram's own dialog requests, reads no rows, and returns that ID only
+  // when the Followers and Following dialogs both requested the same one.
   async function collectNativeFollowerComparison({ username, signal, onProgress, onNativeReadContext,
-    now, startedAt, maxDurationMs, maxAccounts }) {
+    now, startedAt, maxDurationMs, maxAccounts, mode = 'read' }) {
+    const bind = mode === 'bind';
+    const requests = bind ? observeFriendshipListRequests() : null;
+    if (bind && !requests) return null;
+    const boundIds = {};
     const types = ['followers', 'following'];
     const lists = {};
     const initialPath = location.pathname;
@@ -6251,6 +6527,8 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
               : ending[type] !== initialCounts[type] || list.reason === 'list-count-changed' ? 'count-changed'
                 : list.reason === 'list-count-unverified' ? 'count-unverified'
                 : list.reason === 'account-limit' ? 'account-limit'
+                : list.reason === 'list-tab-hidden' ? 'native-tab-hidden'
+                : list.reason === 'list-scroll-limit' ? 'native-scroll-limit'
                   : list.accounts.length !== ending[type] ? 'count-mismatch'
                     : list.complete ? 'native-list-complete' : 'native-list-truncated');
           return [type, reason];
@@ -6292,6 +6570,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         }
         if (openingGuard) onNativeReadContext?.({ phase: 'opening',
           validate: () => openingGuard.check().phase !== 'invalid' });
+        const requestedSince = bind ? requests.now() : 0;
         assertContext();
         controls[0].click();
         const modal = await waitFor(() => {
@@ -6320,38 +6599,55 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         // The caller must recheck normal actor-scoped storage continuity before
         // this fully qualified list can yield any observed rows.
         onNativeReadContext?.({ phase: 'ready' });
-        const listController = new AbortController();
-        const stopList = () => listController.abort();
-        signal?.addEventListener?.('abort', stopList, { once: true });
-        let limited = false;
-        let contextError = null;
-        let scanned;
-        try {
-          scanned = await collectAccountList({ listType: type, signal: listController.signal,
-            initialReadinessMs: RELATIONSHIP_REQUEST_TIMEOUT_MS,
-            initialReadinessDeadline: readinessDeadline,
-            validateContext() {
-              try { assertContext(modal); }
-              catch (error) { contextError = error; return false; }
-              return true;
-            },
-            onProgress(progress) {
-              onProgress?.({ ...progress, found: Math.min(progress.found, maxAccounts), phase: 'native-reading', username });
-              if (progress.found >= maxAccounts) { limited = true; listController.abort(); }
-            } });
-        } finally { signal?.removeEventListener?.('abort', stopList); }
-        if (scanned.profilePath === initialPath && scanned.listType === type) {
-          lists[type] = { ...scanned, accounts: scanned.accounts.slice(0, maxAccounts),
-            complete: scanned.complete === true && !limited,
-            reason: limited ? 'account-limit' : scanned.reason };
+        if (bind) {
+          // Wait for the dialog's own list request; once rows show without one,
+          // give it a short grace and let the caller read natively instead.
+          let rowsSince = null;
+          await waitFor(() => {
+            assertContext(modal);
+            if (requests.ids(type, requestedSince).size) return true;
+            const rows = [...modal.querySelectorAll('a[href^="/"]')].some(anchor => normalizeUsername(anchor.getAttribute('href')));
+            if (rows) rowsSince ??= Date.now();
+            return rowsSince !== null && Date.now() - rowsSince >= 1_500;
+          }, Math.max(1, readinessDeadline - Date.now()), signal);
+          assertRelationshipRunActive(signal, startedAt, now, maxDurationMs);
+          const ids = requests.ids(type, requestedSince);
+          boundIds[type] = ids.size === 1 ? [...ids][0] : '';
         }
-        if (contextError) throw contextError;
-        assertContext(modal);
-        if (scanned.reason === 'list-loading-timeout') {
-          fail('native-list-loading-timeout', `Instagram's ${type} list is still loading. Let this list finish loading, close it, then retry the read from the same profile.`);
-        }
-        if (!lists[type] || ['profile-changed', 'list-changed', 'list-closed', 'session-stop', 'stopped'].includes(scanned.reason) && !limited) {
-          fail('native-dialog-changed', 'The native list changed before the check finished.');
+        const listController = bind ? null : new AbortController();
+        if (!bind) {
+          const stopList = () => listController.abort();
+          signal?.addEventListener?.('abort', stopList, { once: true });
+          let limited = false;
+          let contextError = null;
+          let scanned;
+          try {
+            scanned = await collectAccountList({ listType: type, signal: listController.signal,
+              initialReadinessMs: RELATIONSHIP_REQUEST_TIMEOUT_MS,
+              initialReadinessDeadline: readinessDeadline,
+              validateContext() {
+                try { assertContext(modal); }
+                catch (error) { contextError = error; return false; }
+                return true;
+              },
+              onProgress(progress) {
+                onProgress?.({ ...progress, found: Math.min(progress.found, maxAccounts), phase: 'native-reading', username });
+                if (progress.found >= maxAccounts) { limited = true; listController.abort(); }
+              } });
+          } finally { signal?.removeEventListener?.('abort', stopList); }
+          if (scanned.profilePath === initialPath && scanned.listType === type) {
+            lists[type] = { ...scanned, accounts: scanned.accounts.slice(0, maxAccounts),
+              complete: scanned.complete === true && !limited,
+              reason: limited ? 'account-limit' : scanned.reason };
+          }
+          if (contextError) throw contextError;
+          assertContext(modal);
+          if (scanned.reason === 'list-loading-timeout') {
+            fail('native-list-loading-timeout', `Instagram's ${type} list is still loading. Let this list finish loading, close it, then retry the read from the same profile.`);
+          }
+          if (!lists[type] || ['profile-changed', 'list-changed', 'list-closed', 'session-stop', 'stopped'].includes(scanned.reason) && !limited) {
+            fail('native-dialog-changed', 'The native list changed before the check finished.');
+          }
         }
         const closeControls = [...modal.querySelectorAll('button, [role="button"]')].filter(control => rendered(control)
           && [control.getAttribute('aria-label'), visibleText(control),
@@ -6371,16 +6667,26 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
           assertRelationshipRunActive(signal, startedAt, now, maxDurationMs);
           fail('native-close-unavailable', 'Close the native list normally before checking again.');
         }
+        // No usable Followers request: skip the Following dialog and read natively.
+        if (bind && !boundIds[type]) break;
       }
       assertContext();
+      if (bind) {
+        return boundIds.followers && boundIds.followers === boundIds.following
+          ? Object.freeze({ userId: boundIds.followers }) : null;
+      }
       return result();
     } catch (error) {
       if (types.some(type => lists[type]?.accounts.length)) {
-        error.partialResult = result(signal?.aborted || error?.code === 'stopped' ? 'stopped'
-          : error?.code === 'native-list-loading-timeout' ? 'native-list-loading-timeout' : 'native-context-changed');
+        // A run deadline also aborts the signal; label it as the deadline.
+        const timedOut = error?.code === 'time-limit' || signal?.reason?.code === 'time-limit';
+        error.partialResult = result(timedOut ? 'time-limit'
+          : signal?.aborted || error?.code === 'stopped' ? 'stopped'
+            : error?.code === 'native-list-loading-timeout' ? 'native-list-loading-timeout' : 'native-context-changed');
       }
       throw error;
     } finally {
+      requests?.disconnect();
       onNativeReadContext?.(null);
     }
   }
@@ -13657,8 +13963,10 @@ function normalizeWatchState(value, accountKey) {
 // numeric ID. Instagram can serve another account's list in a shifting order
 // that repeats some rows and silently omits as many others; such a read ends
 // "normally" but is not whole, so a single read counts only when every row it
-// served was unique.
-function observationFromList({ subject, list, accounts, reason, rows, naturalEnd }) {
+// served was unique. Instagram can also withhold hidden accounts from a page
+// after cutting it; served rows then prove nothing, so such a read never
+// counts unless the exact profile total confirmed it.
+function observationFromList({ subject, list, accounts, reason, rows, naturalEnd, withheld = 0 }) {
   const subjectId = id(subject?.id);
   const subjectName = name(subject?.username);
   if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
@@ -13679,6 +13987,7 @@ function observationFromList({ subject, list, accounts, reason, rows, naturalEnd
     ids,
     names,
     natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
+      && (reason === 'pagination-complete' || !(Number(withheld) > 0))
       && (PROVEN_REASONS.has(reason)
         || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
@@ -13907,7 +14216,8 @@ function createFriendWatch({
         const owner = state.owner;
         const lists = ['followers', 'following'];
         const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
-          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list] }));
+          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list],
+          withheld: own.withheld?.[list] }));
         // The account's own lists can shuffle too (live: 85 rows, 84 unique).
         // Re-read them by the ID bound in this same run until they are whole.
         if (ownObservations.some(item => !item?.natural)) {
@@ -13916,7 +14226,8 @@ function createFriendWatch({
           lists.forEach((list, index) => {
             if (ownObservations[index]?.natural) return;
             const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
-              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list] });
+              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list],
+              withheld: whole?.withheld?.[list] });
             if (candidate?.natural) ownObservations[index] = candidate;
           });
         }
@@ -13933,7 +14244,8 @@ function createFriendWatch({
             const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
             for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list] }));
+              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list],
+                rows: result?.rows?.[list], naturalEnd: result?.ends?.[list], withheld: result?.withheld?.[list] }));
             }
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
@@ -16624,6 +16936,8 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         : `Scanning ${listType}… ${formatCount(found)} found so far.`);
   }
 
+  const HIDDEN_TAB_LIST_DETAIL = 'Instagram pauses list loading while this tab is hidden. Keep this Instagram tab visible; the read continues when it is.';
+
   function completedRelationshipScanDetail(result) {
     const complete = result?.complete?.followers === true && result?.complete?.following === true;
     return `Checked ${formatCount(result?.followers?.length)} followers and ${formatCount(result?.following?.length)} following — ${complete ? 'complete' : 'partial'}.`;
@@ -16752,6 +17066,10 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
             setText('scan-detail', `Reading @${username}'s native Followers and Following lists. Stop mutual check cancels this read.`);
             return;
           }
+          if (progress.phase === 'native-reading' && progress.tabHidden === true) {
+            setText('scan-detail', HIDDEN_TAB_LIST_DETAIL);
+            return;
+          }
           if (progress.phase === 'cooldown') {
             const seconds = Math.ceil(progress.remainingMs / 1000);
             const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -16776,6 +17094,14 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           }
           if (progress.phase === 'revalidating-profile') {
             setText('scan-detail', `Confirming @${username}'s profile totals did not change…`);
+            return;
+          }
+          if (progress.phase === 'rechecking') {
+            if (progress.listType) {
+              showScanProgress(progress.listType, progress.found, false, false, progress.expectedCount);
+            }
+            const served = Number.isSafeInteger(progress.rows) ? ` ${formatCount(progress.found)} of ${formatCount(progress.rows)} accounted for.` : '';
+            setText('scan-detail', `Instagram repeated some ${progress.listType || 'list'} accounts and skipped others. Re-reading (read ${progress.pass} of up to ${progress.maxPasses}).${served}`);
             return;
           }
           if (progress.phase === 'retrying') {
@@ -16840,6 +17166,21 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         const label = listType === 'followers' ? 'Followers' : 'Following';
         const reason = result.reasons[listType];
         const expected = result.expectedCounts[listType];
+        const rows = result.rows?.[listType];
+        const listed = result.listed?.[listType] === true && Number.isSafeInteger(rows);
+        const reads = result.passes?.[listType] > 1 ? ` across ${result.passes[listType]} reads` : '';
+        if (listed && reason === 'count-mismatch' && Number.isSafeInteger(expected)) {
+          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
+          continue;
+        }
+        if (reason === 'instagram-withheld-rows') {
+          partialDetails.push(`${label}: Instagram withheld some accounts from you on every read and repeated or skipped others; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(expected) ? ` of ${expected.toLocaleString('en-US')}` : ''} were found${reads}. Someone missing may still be on this list.`);
+          continue;
+        }
+        if (reason === 'union-partial') {
+          partialDetails.push(`${label}: Instagram repeated some accounts and skipped others on every read; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(rows) ? ` of ${rows.toLocaleString('en-US')}` : ''} were found${reads}.`);
+          continue;
+        }
         if (reason === 'instagram-limited-list' && Number.isSafeInteger(expected)) {
           partialDetails.push(`${label}: Instagram limited this list to ${accounts.length.toLocaleString('en-US')} of ${expected.toLocaleString('en-US')} accounts.`);
         } else if (reason === 'cursor-missing') {
@@ -16854,9 +17195,13 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         } else if (reason === 'profile-count-disagreement') {
           partialDetails.push(`${label}: Instagram's profile counters disagreed.`);
         } else if (reason === 'count-unverified') {
-          partialDetails.push(`${label}: a fresh exact profile total could not be verified.`);
+          partialDetails.push(`${label}: a fresh exact profile total could not be verified.${listed ? ` All ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}.` : ''}`);
         } else if (reason === 'native-list-truncated') {
           partialDetails.push(`${label}: the native list could not be read completely.`);
+        } else if (reason === 'native-tab-hidden') {
+          partialDetails.push(`${label}: Instagram paused loading while this tab was hidden. Keep the Instagram tab visible, then check again.`);
+        } else if (reason === 'native-scroll-limit') {
+          partialDetails.push(`${label}: the native list reached its bounded scroll budget before its end.`);
         }
       }
       if (result.identitySource === 'session-actor'
@@ -17544,6 +17889,9 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           onProgress(progress) {
             if (manualScanController !== controller || controller.signal.aborted
               || state.capture !== workspaceAtStart || location.pathname !== profilePath) return;
+            if (typeof progress.tabHidden === 'boolean') {
+              status(progress.tabHidden ? HIDDEN_TAB_LIST_DETAIL : `Scanning the open ${listType} list. Keep the dialog open.`);
+            }
             showScanProgress(listType, progress.found, false, false, progress.expectedCount,
               null, { kind: 'list' });
           },

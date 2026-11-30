@@ -140,8 +140,10 @@ export function normalizeWatchState(value, accountKey) {
 // numeric ID. Instagram can serve another account's list in a shifting order
 // that repeats some rows and silently omits as many others; such a read ends
 // "normally" but is not whole, so a single read counts only when every row it
-// served was unique.
-export function observationFromList({ subject, list, accounts, reason, rows, naturalEnd }) {
+// served was unique. Instagram can also withhold hidden accounts from a page
+// after cutting it; served rows then prove nothing, so such a read never
+// counts unless the exact profile total confirmed it.
+export function observationFromList({ subject, list, accounts, reason, rows, naturalEnd, withheld = 0 }) {
   const subjectId = id(subject?.id);
   const subjectName = name(subject?.username);
   if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
@@ -162,6 +164,7 @@ export function observationFromList({ subject, list, accounts, reason, rows, nat
     ids,
     names,
     natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
+      && (reason === 'pagination-complete' || !(Number(withheld) > 0))
       && (PROVEN_REASONS.has(reason)
         || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
@@ -390,7 +393,8 @@ export function createFriendWatch({
         const owner = state.owner;
         const lists = ['followers', 'following'];
         const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
-          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list] }));
+          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list],
+          withheld: own.withheld?.[list] }));
         // The account's own lists can shuffle too (live: 85 rows, 84 unique).
         // Re-read them by the ID bound in this same run until they are whole.
         if (ownObservations.some(item => !item?.natural)) {
@@ -399,7 +403,8 @@ export function createFriendWatch({
           lists.forEach((list, index) => {
             if (ownObservations[index]?.natural) return;
             const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
-              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list] });
+              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list],
+              withheld: whole?.withheld?.[list] });
             if (candidate?.natural) ownObservations[index] = candidate;
           });
         }
@@ -416,7 +421,8 @@ export function createFriendWatch({
             const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
             for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list] }));
+              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list],
+                rows: result?.rows?.[list], naturalEnd: result?.ends?.[list], withheld: result?.withheld?.[list] }));
             }
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;

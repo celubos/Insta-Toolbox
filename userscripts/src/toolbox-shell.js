@@ -2381,6 +2381,8 @@
         : `Scanning ${listType}… ${formatCount(found)} found so far.`);
   }
 
+  const HIDDEN_TAB_LIST_DETAIL = 'Instagram pauses list loading while this tab is hidden. Keep this Instagram tab visible; the read continues when it is.';
+
   function completedRelationshipScanDetail(result) {
     const complete = result?.complete?.followers === true && result?.complete?.following === true;
     return `Checked ${formatCount(result?.followers?.length)} followers and ${formatCount(result?.following?.length)} following — ${complete ? 'complete' : 'partial'}.`;
@@ -2509,6 +2511,10 @@
             setText('scan-detail', `Reading @${username}'s native Followers and Following lists. Stop mutual check cancels this read.`);
             return;
           }
+          if (progress.phase === 'native-reading' && progress.tabHidden === true) {
+            setText('scan-detail', HIDDEN_TAB_LIST_DETAIL);
+            return;
+          }
           if (progress.phase === 'cooldown') {
             const seconds = Math.ceil(progress.remainingMs / 1000);
             const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -2533,6 +2539,14 @@
           }
           if (progress.phase === 'revalidating-profile') {
             setText('scan-detail', `Confirming @${username}'s profile totals did not change…`);
+            return;
+          }
+          if (progress.phase === 'rechecking') {
+            if (progress.listType) {
+              showScanProgress(progress.listType, progress.found, false, false, progress.expectedCount);
+            }
+            const served = Number.isSafeInteger(progress.rows) ? ` ${formatCount(progress.found)} of ${formatCount(progress.rows)} accounted for.` : '';
+            setText('scan-detail', `Instagram repeated some ${progress.listType || 'list'} accounts and skipped others. Re-reading (read ${progress.pass} of up to ${progress.maxPasses}).${served}`);
             return;
           }
           if (progress.phase === 'retrying') {
@@ -2597,6 +2611,21 @@
         const label = listType === 'followers' ? 'Followers' : 'Following';
         const reason = result.reasons[listType];
         const expected = result.expectedCounts[listType];
+        const rows = result.rows?.[listType];
+        const listed = result.listed?.[listType] === true && Number.isSafeInteger(rows);
+        const reads = result.passes?.[listType] > 1 ? ` across ${result.passes[listType]} reads` : '';
+        if (listed && reason === 'count-mismatch' && Number.isSafeInteger(expected)) {
+          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
+          continue;
+        }
+        if (reason === 'instagram-withheld-rows') {
+          partialDetails.push(`${label}: Instagram withheld some accounts from you on every read and repeated or skipped others; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(expected) ? ` of ${expected.toLocaleString('en-US')}` : ''} were found${reads}. Someone missing may still be on this list.`);
+          continue;
+        }
+        if (reason === 'union-partial') {
+          partialDetails.push(`${label}: Instagram repeated some accounts and skipped others on every read; ${accounts.length.toLocaleString('en-US')}${Number.isSafeInteger(rows) ? ` of ${rows.toLocaleString('en-US')}` : ''} were found${reads}.`);
+          continue;
+        }
         if (reason === 'instagram-limited-list' && Number.isSafeInteger(expected)) {
           partialDetails.push(`${label}: Instagram limited this list to ${accounts.length.toLocaleString('en-US')} of ${expected.toLocaleString('en-US')} accounts.`);
         } else if (reason === 'cursor-missing') {
@@ -2611,9 +2640,13 @@
         } else if (reason === 'profile-count-disagreement') {
           partialDetails.push(`${label}: Instagram's profile counters disagreed.`);
         } else if (reason === 'count-unverified') {
-          partialDetails.push(`${label}: a fresh exact profile total could not be verified.`);
+          partialDetails.push(`${label}: a fresh exact profile total could not be verified.${listed ? ` All ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}.` : ''}`);
         } else if (reason === 'native-list-truncated') {
           partialDetails.push(`${label}: the native list could not be read completely.`);
+        } else if (reason === 'native-tab-hidden') {
+          partialDetails.push(`${label}: Instagram paused loading while this tab was hidden. Keep the Instagram tab visible, then check again.`);
+        } else if (reason === 'native-scroll-limit') {
+          partialDetails.push(`${label}: the native list reached its bounded scroll budget before its end.`);
         }
       }
       if (result.identitySource === 'session-actor'
@@ -3301,6 +3334,9 @@
           onProgress(progress) {
             if (manualScanController !== controller || controller.signal.aborted
               || state.capture !== workspaceAtStart || location.pathname !== profilePath) return;
+            if (typeof progress.tabHidden === 'boolean') {
+              status(progress.tabHidden ? HIDDEN_TAB_LIST_DETAIL : `Scanning the open ${listType} list. Keep the dialog open.`);
+            }
             showScanProgress(listType, progress.found, false, false, progress.expectedCount,
               null, { kind: 'list' });
           },
