@@ -14075,7 +14075,8 @@ function mountFriendWatchPanel({
   };
 
   const lead = create('p', `Get notified when people follow or unfollow you, or when up to ${MAX_WATCHED_FRIENDS} friends you choose follow or unfollow someone. Checks run in this browser while an Instagram tab is open; nothing leaves this device.`, 'lead');
-  const status = create('p', '', 'setting-note'); status.setAttribute('aria-live', 'polite'); status.dataset.role = 'friend-watch-status';
+  // The toolbox keeps exactly one live region; actions announce through onStatus.
+  const status = create('p', '', 'setting-note'); status.dataset.role = 'friend-watch-status';
   const auto = checkbox('Check automatically');
   auto.input.dataset.role = 'friend-watch-enabled';
   const intervalField = create('div', null, 'field');

@@ -378,3 +378,13 @@ test('own lists that repeat rows are re-read by the bound ID until whole', async
   assert.deepEqual([...state.lists['100:following'].ids].sort(), ['2', '200']);
   assert.doesNotMatch(state.lastResult.detail, /Partial/);
 });
+
+test('the Friend Watch panel adds no second live region', () => {
+  const document = { createElement: tag => new Node(tag), createTextNode: text => { const node = new Node('#text'); node.textContent = text; return node; } };
+  const container = new Node('div');
+  const f = controllerFixture({ ownSequence: [own([])] });
+  const panel = mountFriendWatchPanel({ container, document, watch: f.watch });
+  try {
+    assert.ok(!container.all().some(node => node.attributes?.has?.('aria-live')), 'the toolbox keeps exactly one live region');
+  } finally { panel.dispose(); }
+});
