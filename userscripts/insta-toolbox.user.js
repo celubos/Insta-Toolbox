@@ -4721,33 +4721,27 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
       // omits as many others, while its served row total stays the real size.
       // Union whole traversals until every served row is accounted for.
       const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      // The same union rules as Mutual Checker: re-read only lists that every
+      // read ended naturally, and never call a list whole when Instagram
+      // withheld rows after cutting a page (hidden accounts make served row
+      // totals vary, so they prove nothing).
       const readList = async (listType) => {
-        const union = new Map();
-        let rowTotal = null;
-        let passes = 0;
-        let pages = 0;
-        let reason = '';
-        while (passes < boundedPasses) {
-          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+        const state = relationshipUnionState(null);
+        while (state.passes < boundedPasses) {
+          if (state.passes > 0) await sleepImpl(passGapMs(), deadline.signal);
           const traversal = await fetchRelationshipList(listType, userId, username, common);
-          passes += 1;
-          pages += traversal.pages;
-          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
-          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
-            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
-            break;
-          }
-          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
-          rowTotal = traversal.rows;
-          if (union.size === rowTotal) { reason = 'union-complete'; break; }
-          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+          recordRelationshipPass(state, traversal, 0);
+          if (!state.open) break;
         }
+        const read = finishRelationshipUnion(state);
         return {
-          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
-          pages,
-          passes,
-          rows: rowTotal,
-          reason: reason || 'union-partial',
+          accounts: read.accounts,
+          pages: read.pages,
+          passes: read.passes,
+          rows: read.rows,
+          withheld: read.withheld ?? 0,
+          reason: read.listed ? 'union-complete'
+            : !read.naturalEnd && read.reason === 'count-unverified' ? 'stalled' : read.reason,
         };
       };
       const followers = await readList('followers');
@@ -4760,6 +4754,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         passes: Object.freeze({ followers: followers.passes, following: following.passes }),
         rows: Object.freeze({ followers: followers.rows, following: following.rows }),
+        withheld: Object.freeze({ followers: followers.withheld, following: following.withheld }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         source: 'authenticated-instagram-web',
         userId,
@@ -13968,8 +13963,10 @@ function normalizeWatchState(value, accountKey) {
 // numeric ID. Instagram can serve another account's list in a shifting order
 // that repeats some rows and silently omits as many others; such a read ends
 // "normally" but is not whole, so a single read counts only when every row it
-// served was unique.
-function observationFromList({ subject, list, accounts, reason, rows, naturalEnd }) {
+// served was unique. Instagram can also withhold hidden accounts from a page
+// after cutting it; served rows then prove nothing, so such a read never
+// counts unless the exact profile total confirmed it.
+function observationFromList({ subject, list, accounts, reason, rows, naturalEnd, withheld = 0 }) {
   const subjectId = id(subject?.id);
   const subjectName = name(subject?.username);
   if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
@@ -13990,6 +13987,7 @@ function observationFromList({ subject, list, accounts, reason, rows, naturalEnd
     ids,
     names,
     natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
+      && (reason === 'pagination-complete' || !(Number(withheld) > 0))
       && (PROVEN_REASONS.has(reason)
         || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
@@ -14218,7 +14216,8 @@ function createFriendWatch({
         const owner = state.owner;
         const lists = ['followers', 'following'];
         const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
-          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list] }));
+          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list],
+          withheld: own.withheld?.[list] }));
         // The account's own lists can shuffle too (live: 85 rows, 84 unique).
         // Re-read them by the ID bound in this same run until they are whole.
         if (ownObservations.some(item => !item?.natural)) {
@@ -14227,7 +14226,8 @@ function createFriendWatch({
           lists.forEach((list, index) => {
             if (ownObservations[index]?.natural) return;
             const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
-              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list] });
+              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list],
+              withheld: whole?.withheld?.[list] });
             if (candidate?.natural) ownObservations[index] = candidate;
           });
         }
@@ -14244,7 +14244,8 @@ function createFriendWatch({
             const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
             for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list] }));
+              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list],
+                rows: result?.rows?.[list], naturalEnd: result?.ends?.[list], withheld: result?.withheld?.[list] }));
             }
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;

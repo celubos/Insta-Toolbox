@@ -1207,33 +1207,27 @@
       // omits as many others, while its served row total stays the real size.
       // Union whole traversals until every served row is accounted for.
       const boundedPasses = Math.max(1, Math.min(8, Math.trunc(Number(maxPasses) || 0)));
+      // The same union rules as Mutual Checker: re-read only lists that every
+      // read ended naturally, and never call a list whole when Instagram
+      // withheld rows after cutting a page (hidden accounts make served row
+      // totals vary, so they prove nothing).
       const readList = async (listType) => {
-        const union = new Map();
-        let rowTotal = null;
-        let passes = 0;
-        let pages = 0;
-        let reason = '';
-        while (passes < boundedPasses) {
-          if (passes > 0) await sleepImpl(passGapMs(), deadline.signal);
+        const state = relationshipUnionState(null);
+        while (state.passes < boundedPasses) {
+          if (state.passes > 0) await sleepImpl(passGapMs(), deadline.signal);
           const traversal = await fetchRelationshipList(listType, userId, username, common);
-          passes += 1;
-          pages += traversal.pages;
-          for (const account of traversal.accounts) union.set(account.instagramId || `username:${account.username}`, account);
-          if (traversal.reason !== 'count-unverified' || traversal.naturalEnd !== true) {
-            reason = traversal.reason === 'count-unverified' ? 'stalled' : traversal.reason;
-            break;
-          }
-          if (rowTotal !== null && traversal.rows !== rowTotal) { reason = 'count-changed'; break; }
-          rowTotal = traversal.rows;
-          if (union.size === rowTotal) { reason = 'union-complete'; break; }
-          if (union.size > rowTotal) { reason = 'count-changed'; break; }
+          recordRelationshipPass(state, traversal, 0);
+          if (!state.open) break;
         }
+        const read = finishRelationshipUnion(state);
         return {
-          accounts: [...union.values()].sort((left, right) => left.username.localeCompare(right.username)),
-          pages,
-          passes,
-          rows: rowTotal,
-          reason: reason || 'union-partial',
+          accounts: read.accounts,
+          pages: read.pages,
+          passes: read.passes,
+          rows: read.rows,
+          withheld: read.withheld ?? 0,
+          reason: read.listed ? 'union-complete'
+            : !read.naturalEnd && read.reason === 'count-unverified' ? 'stalled' : read.reason,
         };
       };
       const followers = await readList('followers');
@@ -1246,6 +1240,7 @@
         pages: Object.freeze({ followers: followers.pages, following: following.pages }),
         passes: Object.freeze({ followers: followers.passes, following: following.passes }),
         rows: Object.freeze({ followers: followers.rows, following: following.rows }),
+        withheld: Object.freeze({ followers: followers.withheld, following: following.withheld }),
         reasons: Object.freeze({ followers: followers.reason, following: following.reason }),
         source: 'authenticated-instagram-web',
         userId,
