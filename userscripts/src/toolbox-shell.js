@@ -9,6 +9,8 @@
   const LEGACY_QUEUE_KEY = 'instaToolboxManualQueueV1';
   const TAB_RUN_FIELD = 'instaToolboxAccountRunV1';
   const TAB_CHECKER_FIELD = 'instaToolboxCheckerDraftV1';
+  // Arriving on the own profile through the confirm-totals link runs the check once.
+  const CONFIRM_TOTALS_HASH = 'insta-toolbox-confirm-totals';
   const ACTIONABLE_STATUSES = new Set(['pending', 'ready', 'failed', 'paused']);
   const RESERVED = new Set([
     'accounts', 'about', 'api', 'developer', 'direct', 'emails', 'explore',
@@ -2204,7 +2206,7 @@
     return {
       tone: 'ready',
       title: 'Instagram open',
-      detail: 'Enter a username to compare Followers and Following. This check does not change the account.',
+      detail: 'Check mutuals compares your own Followers and Following, or enter another username. This check does not change the account.',
     };
   }
 
@@ -2453,7 +2455,14 @@
       return;
     }
     if (manualScanController) { status('Stop the list scan before checking mutuals.'); return; }
-    if (friendWatch?.busy()) { status('Friend Watch is checking. Wait for it or press Stop Friend Watch first.'); return; }
+    if (friendWatch?.busy()) {
+      // A check the user starts takes priority over a background Friend Watch read.
+      friendWatch.stop();
+      for (let attempt = 0; attempt < 50 && friendWatch.busy(); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (friendWatch.busy()) { status('Friend Watch is finishing a read. Try again in a moment.'); return; }
+    }
     if (inboxPanel?.busy()) { status('Stop inbox cleanup before checking mutuals.'); return; }
     if (presencePanel?.busy() || presenceGrowthPanel?.busy()) { status('Stop Presence before checking mutuals.'); return; }
     const dm = dmRunner?.snapshot();
@@ -2610,6 +2619,11 @@
       if (result.identitySource === 'session-actor'
         && [result.reasons.followers, result.reasons.following].includes('count-unverified')) {
         partialDetails.push(`Run Check mutuals from your profile page to confirm the totals.`);
+        if (openProfile) {
+          openProfile.href = `https://www.instagram.com/${result.username}/#${CONFIRM_TOTALS_HASH}`;
+          openProfile.textContent = 'Open your profile to confirm totals';
+          openProfile.hidden = false;
+        }
       }
       const mismatch = ` ${partialDetails.join(' ') || 'A bounded read limit was reached.'}`;
       status(
@@ -3978,6 +3992,11 @@
           && state.capture.verified?.following === true ? state.capture.following : [],
         readFollowers: () => state.capture.subjectUsername === inspectPresenceAccount().accountId
           && state.capture.verified?.followers === true ? state.capture.followers : [],
+        refreshOwnFollowing: async () => {
+          const input = query('[data-role="checker-username"]');
+          if (input) input.value = '';
+          await checkAccountRelationships();
+        },
         readFollowingSnapshot: () => ({
           subjectUsername: state.capture.subjectUsername,
           listType: 'following', verified: state.capture.verified?.following === true,
@@ -4095,6 +4114,26 @@
     });
     friendWatch.start();
   }
+  // Instagram renders the signed-in navigation after this script mounts, so
+  // wait (bounded) until the own account is provable on this same profile.
+  function confirmTotalsOnArrival({ setTimer = setTimeout, now = Date.now } = {}) {
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+    const profile = engine.normalizeUsername?.(location.pathname) || '';
+    const deadline = now() + 20_000;
+    const confirmTotals = () => {
+      if (!profile || engine.normalizeUsername(location.pathname) !== profile) return;
+      const own = engine.detectAuthenticatedUsername?.() || '';
+      if (own === profile) {
+        const input = query('[data-role="checker-username"]');
+        if (input) input.value = '';
+        void checkAccountRelationships();
+      } else if (now() < deadline) {
+        setTimer(confirmTotals, 500);
+      }
+    };
+    setTimer(confirmTotals, 1_500);
+  }
+  if (location.hash === `#${CONFIRM_TOTALS_HASH}`) confirmTotalsOnArrival();
   if (globalThis.InstaToolboxInboxPanel) {
     const inspectInboxAccount = () => {
       const value = globalThis.InstaToolboxInstagramViewer.inspect({ document, location });

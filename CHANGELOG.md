@@ -2,6 +2,17 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 4.6.1 - 2026-11-30
+
+- Friend Watch adds a friend without a separate check first, and the first
+  friend turns automatic checks on.
+- Mutual Checker pauses a background Friend Watch read when you start a check,
+  and one link opens your profile and confirms totals there once Instagram
+  shows the signed-in account.
+- Growth reads your own Following itself when it is missing.
+- Ghost Mode shows the read-receipt notice as text instead of a required
+  checkbox. Confirmations before irreversible actions are unchanged.
+
 ## 4.6.0 - 2026-11-30
 
 - Add Friend Watch: scheduled, local notifications when people follow or

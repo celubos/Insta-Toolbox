@@ -41,8 +41,9 @@ recognised as renames.
 Friend Watch is your own browser acting as the server. Your Instagram sign-in
 never leaves your devices, and no cloud service is involved.
 
-1. Turn on **Check automatically** and choose an interval (default every 6
-   hours; each run is shifted slightly so checks do not happen at fixed times).
+1. Add a friend (or turn on **Check automatically**). Adding your first friend
+   turns automatic checks on; the default is every 6 hours, shifted slightly so
+   checks do not happen at fixed times.
 2. Keep an Instagram tab open in a browser with the toolbox installed. Only one
    tab runs checks at a time; other Instagram tabs wait.
 3. For around-the-clock checks, use a computer that stays on: a desktop, an old

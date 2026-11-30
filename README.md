@@ -2,7 +2,7 @@
 
 ### Latest version:
 
-**Version 4.6.0** adds **Friend Watch**: notifications when people follow or unfollow you or friends you choose, running 24/7 in your own browser. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
+**Version 4.6.1** makes the tools quicker to use (fewer clicks, no extra checkboxes). **Friend Watch** (4.6.0) notifies you when people follow or unfollow you or friends you choose, running 24/7 in your own browser. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
 
 **Tool highlights:**
 - DM unsend and Mass DM unsend (Ghost mode)
@@ -131,9 +131,9 @@ pnpm run qa:overlay:check
 pnpm run verify:repo-hygiene
 ```
 
-The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
+The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
 
-See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [4.6.0 compatibility](docs/compatibility/4.6.0.md), and [4.6.0 acceptance](docs/acceptance/4.6.0.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
+See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [4.6.1 compatibility](docs/compatibility/4.6.1.md), and [4.6.1 acceptance](docs/acceptance/4.6.1.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
 
 ## License and credit
 

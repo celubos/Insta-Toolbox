@@ -194,13 +194,15 @@ test('controller: baseline, friend validation, detection and notification', asyn
       own([['alice', '1'], ['friend_one', '200'], ['newbie', '7']], [['friend_one', '200']])],
     friendSequences: { friend_one: [own([['owner_name', '100']], [['x1', '901']]), own([['owner_name', '100']], [['x1', '901'], ['x2', '902']])] },
   });
-  await assert.rejects(f.watch.addWatch('friend_one'), /Run Check now once/);
-  let result = await f.watch.checkNow();
-  assert.equal(result.ran, true);
-  assert.deepEqual(result.events, []);
+  // No separate "check first" step: adding reads the own lists automatically.
   await assert.rejects(f.watch.addWatch('stranger'), /not in your Followers or Following/);
+  assert.equal(f.calls.own, 1, 'the own lists were read as part of adding');
+  let result;
   await assert.rejects(f.watch.addWatch('owner_name'), /always watched/);
+  assert.equal(f.watch.snapshot().state.enabled, false);
   await f.watch.addWatch('@Friend_One');
+  assert.equal(f.calls.own, 1, 'a friend already in the last read needs no extra read');
+  assert.equal(f.watch.snapshot().state.enabled, true, 'the first friend turns automatic checks on');
   await assert.rejects(f.watch.addWatch('friend_one'), /already watched/);
   await f.watch.setNotify(true);
   result = await f.watch.checkNow();

@@ -41,7 +41,7 @@ function fixture() {
     .map(name => [name, { disabled: false }]));
   const state = { capture: freshCapture(), run: { status: 'idle', queue: ['untouched.target'] } };
   const context = vm.createContext({ AbortController, state, actions: {},
-    manualScanController: null, relationshipController: null, friendWatch: null, relationshipProgress: null, relationshipPartialResult: null,
+    manualScanController: null, relationshipController: null, friendWatch: null, CONFIRM_TOTALS_HASH: "insta-toolbox-confirm-totals", relationshipProgress: null, relationshipPartialResult: null,
     inboxPanel: null, presencePanel: null, presenceGrowthPanel: null, dmCleanupController: null, accountActionController: null,
     dmRunner: { snapshot: () => ({ canStop: false }) },
     presenceInputs: null, presenceCapture: null,
@@ -325,6 +325,10 @@ test('a session-bound self check away from the profile saves an ID-bound partial
   assert.deepEqual({ ...f.state.capture.complete }, { followers: false, following: false });
   assert.match(f.messages.at(-1), /a fresh exact profile total could not be verified/);
   assert.match(f.messages.at(-1), /Run Check mutuals from your profile page to confirm the totals\./);
+  // One click: the link opens the own profile and runs the confirming check there.
+  assert.equal(f.fields['checker-open-profile'].hidden, false);
+  assert.equal(f.fields['checker-open-profile'].href, 'https://www.instagram.com/fixture.owner/#insta-toolbox-confirm-totals');
+  assert.equal(f.fields['checker-open-profile'].textContent, 'Open your profile to confirm totals');
   assert.match(f.details.at(-1), /— partial\./);
 });
 
@@ -384,4 +388,61 @@ test('late primary results, replaced workspaces, and save failure cannot overwri
   const pending = failedSave.context.checkAccountRelationships(); failedSave.resolve(nativeComparison()); await pending;
   assert.equal(failedSave.state.capture, failedOld); assert.equal(failedSave.saved.length, 0);
   assert.match(failedSave.details.at(-1), /Storage failed.*Saved comparison unchanged/);
+});
+
+test('a check you start pauses a background Friend Watch read instead of refusing', async () => {
+  const f = fixture();
+  let running = true;
+  let stops = 0;
+  f.context.friendWatch = { busy: () => running, stop: () => { stops += 1; running = false; } };
+  const pending = f.context.checkAccountRelationships();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(stops, 1);
+  assert.ok(f.request(), 'the mutual check started');
+  f.reject(Object.assign(new Error('stop for the test'), { code: 'stopped' })); await pending;
+});
+
+test('the confirm-totals link waits for the signed-in navigation, then checks the own profile once', () => {
+  const timers = [], replaced = [];
+  let clock = 0, checks = 0, viewer = '';
+  const fields = { 'checker-username': { value: 'previous.input' } };
+  const context = vm.createContext({
+    Date, location: { pathname: '/fixture.owner/', search: '' },
+    history: { state: null, replaceState: (_state, _title, url) => replaced.push(url) },
+    engine: { normalizeUsername: value => String(value || '').replace(/^\/+|\/+$/g, '').toLowerCase(),
+      detectAuthenticatedUsername: () => viewer },
+    query: selector => fields[selector.match(/data-role="([^"]+)"/)?.[1]] || null,
+    checkAccountRelationships: async () => { checks += 1; },
+  });
+  vm.runInContext(functionSource('confirmTotalsOnArrival'), context);
+  const options = { setTimer: (callback, delay) => timers.push({ callback, delay }), now: () => clock };
+  const tick = step => { clock += step; timers.shift().callback(); };
+
+  context.confirmTotalsOnArrival(options);
+  assert.deepEqual(replaced, ['/fixture.owner/'], 'the one-time hash is removed immediately');
+  tick(1_500);
+  assert.equal(checks, 0, 'no check before Instagram shows the signed-in account');
+  assert.equal(timers.length, 1, 'keeps waiting for the navigation');
+  viewer = 'fixture.owner';
+  tick(500);
+  assert.equal(checks, 1, 'the confirming check starts without another click');
+  assert.equal(fields['checker-username'].value, '', 'the check targets the signed-in account');
+  assert.equal(timers.length, 0);
+
+  // Another signed-in account never checks this profile, and waiting is bounded.
+  clock = 0; viewer = 'someone.else';
+  context.confirmTotalsOnArrival(options);
+  let polls = 0;
+  while (timers.length) { tick(polls ? 500 : 1_500); polls += 1; }
+  assert.equal(checks, 1);
+  assert.ok(polls > 1 && polls <= 40, `bounded wait (${polls} polls)`);
+
+  // Leaving the profile before the account is shown cancels the check.
+  clock = 0; viewer = '';
+  context.confirmTotalsOnArrival(options);
+  tick(1_500);
+  context.location.pathname = '/other.account/'; viewer = 'fixture.owner';
+  tick(500);
+  assert.equal(checks, 1);
+  assert.equal(timers.length, 0);
 });

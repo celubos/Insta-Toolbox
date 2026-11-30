@@ -184,7 +184,6 @@ export async function acceptUserscriptInboxReview({
       if (root.querySelector('.panel').hidden) root.querySelector('.launcher').click();
       root.querySelector('[data-view="messages"]').click();
       panel.querySelector('details').open = true;
-      panel.querySelector('.inbox-choice input').click();
       ${button('Find conversations')}.click();
     })()`);
     await waitForPageValue(webContents, `(() => {
@@ -297,7 +296,8 @@ export async function acceptUserscriptInboxReview({
           liveRegions:[...root.querySelectorAll('[aria-live]')].filter(node =>
             node.getClientRects().length && !node.closest('[hidden], [aria-hidden="true"]')).length};
       })()`);
-      assert.equal(metrics.controls.length, 13, `${viewport.label}: populated review controls`);
+      // 4.6.1: the read-receipt notice is text, not a checkbox control.
+      assert.equal(metrics.controls.length, 12, `${viewport.label}: populated review controls`);
       assert.ok(metrics.controls.some(control => control.name === 'Managed worker tabs'),
         `${viewport.label}: managed worker count control`);
       assert.ok(metrics.controls.some(control => control.name === 'Worker tab opening'),

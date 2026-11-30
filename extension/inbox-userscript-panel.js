@@ -48,9 +48,7 @@ export function mountUserscriptInboxPanel({
   for (const [value, label] of [['all', 'All available'], ['primary', 'Primary'], ['general', 'General'], ['requests', 'Requests']]) {
     const option = create('option', label); option.value = value; section.append(option);
   }
-  const acknowledgment = create('label', null, 'inbox-choice');
-  const acknowledged = create('input'); acknowledged.type = 'checkbox';
-  acknowledgment.append(acknowledged, document.createTextNode(' Opening conversations may mark them read.'));
+  const acknowledgment = create('p', 'Finding conversations opens them, which may mark them read.', 'lead');
   const note = create('p', 'Clean up your inbox in batches of ten tabs. Opening chats may mark them read.', 'lead');
   const advanced = create('details', null, 'settings-inline');
   advanced.append(create('summary', 'Choose conversations and tabs'));
@@ -171,7 +169,7 @@ export function mountUserscriptInboxPanel({
     startGhost.hidden = active;
     startGhost.disabled = loading || loadFailed || !window.navigator?.locks?.request
       || (needsReconciliation && !reconciled.checked);
-    section.disabled = active; acknowledged.disabled = active;
+    section.disabled = active;
     workers.disabled = active || !workerTransport; workerMode.disabled = active || !workerTransport;
     selectAll.hidden = !inventory?.conversations.length; selectAll.disabled = active || !shown;
     selectAll.textContent = query ? 'Select visible matches' : 'Select all found';
@@ -302,7 +300,6 @@ export function mountUserscriptInboxPanel({
   }).finally(() => { loading = false; updateControls(); });
   async function findConversations({ all = false } = {}) {
     if (active || loading || loadFailed || busy()) return;
-    if (!all && !acknowledged.checked) { announce('Confirm that opening conversations may mark them read.'); acknowledged.focus(); return; }
     const epoch = ++operationEpoch;
     active = true; inventory = null; selected.clear(); rows.clear(); filter.value = ''; list.replaceChildren(); unsubscribe?.(); controller = null; updateControls();
     let found = null;
