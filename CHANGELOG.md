@@ -2,6 +2,16 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 4.6.2 - 2026-11-30
+
+- Mutual Checker re-reads lists Instagram reshuffles and combines the reads
+  until every served account is found, reads other accounts by their ID, and
+  names the real cause when a list stays partial.
+- A scrolling read waits for a hidden Instagram tab to become visible instead
+  of ending early.
+- Friend Watch never treats a read with withheld accounts as a whole list, so
+  it cannot report a false unfollow from it.
+
 ## 4.6.1 - 2026-11-30
 
 - Friend Watch adds a friend without a separate check first, and the first

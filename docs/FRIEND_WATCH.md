@@ -30,6 +30,10 @@ recognised as renames.
   others. Friend Watch reads such a list again (up to six passes) and combines
   the passes until every served row is covered, for your own lists too. If that
   never happens, the list is marked partial and contributes nothing.
+- Instagram sometimes withholds accounts from a page after building it (a page
+  of 24 while the list advances by 25). A read with a withheld page is never
+  treated as whole, so an account Instagram hid from you is never reported as
+  an unfollow.
 - A new follow is reported when it appears between two finished checks.
 - **An unfollow is reported only after the account is missing from two finished
   checks in a row.** One check missing a row is common on Instagram and is never

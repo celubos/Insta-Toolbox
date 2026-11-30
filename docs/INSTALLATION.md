@@ -2,9 +2,9 @@
 
 ## Choose a version
 
-The current version is **4.6.1**. The install steps below use the release channel, which always serves the latest published release.
+The current version is **4.6.2**. The install steps below use the release channel, which always serves the latest published release.
 
-The exact tested 4.6.1 file is also available as a [commit-pinned download](https://raw.githubusercontent.com/celubos/Insta-Toolbox/80aafa9190ffac9fcf55823e8e9553a51bb9b6b8/userscripts/insta-toolbox.user.js). See [4.6.1 changes, checksum and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
+The exact tested 4.6.2 file is also available as a [commit-pinned download](https://raw.githubusercontent.com/celubos/Insta-Toolbox/PINNED_COMMIT/userscripts/insta-toolbox.user.js). See [4.6.2 changes, checksum and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
 
 **Tampermonkey is the active update channel.** Chrome extension, Windows/macOS desktop and web/PWA packages are **On hold after 4.3.1**. Existing downloads and local data remain available.
 
@@ -202,6 +202,8 @@ private history storage. The 500-entry display/export limit is not a global
 physical-storage cap. Identity, author and stable installation URLs remain
 unchanged.
 
+- [4.6.2 acceptance](acceptance/4.6.2.md)
+- [4.6.2 compatibility](compatibility/4.6.2.md)
 - [4.6.1 acceptance](acceptance/4.6.1.md)
 - [4.6.1 compatibility](compatibility/4.6.1.md)
 - [4.6.0 acceptance](acceptance/4.6.0.md)
