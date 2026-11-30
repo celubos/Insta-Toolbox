@@ -9261,9 +9261,7 @@ function mountUserscriptInboxPanel({
   for (const [value, label] of [['all', 'All available'], ['primary', 'Primary'], ['general', 'General'], ['requests', 'Requests']]) {
     const option = create('option', label); option.value = value; section.append(option);
   }
-  const acknowledgment = create('label', null, 'inbox-choice');
-  const acknowledged = create('input'); acknowledged.type = 'checkbox';
-  acknowledgment.append(acknowledged, document.createTextNode(' Opening conversations may mark them read.'));
+  const acknowledgment = create('p', 'Finding conversations opens them, which may mark them read.', 'lead');
   const note = create('p', 'Clean up your inbox in batches of ten tabs. Opening chats may mark them read.', 'lead');
   const advanced = create('details', null, 'settings-inline');
   advanced.append(create('summary', 'Choose conversations and tabs'));
@@ -9384,7 +9382,7 @@ function mountUserscriptInboxPanel({
     startGhost.hidden = active;
     startGhost.disabled = loading || loadFailed || !window.navigator?.locks?.request
       || (needsReconciliation && !reconciled.checked);
-    section.disabled = active; acknowledged.disabled = active;
+    section.disabled = active;
     workers.disabled = active || !workerTransport; workerMode.disabled = active || !workerTransport;
     selectAll.hidden = !inventory?.conversations.length; selectAll.disabled = active || !shown;
     selectAll.textContent = query ? 'Select visible matches' : 'Select all found';
@@ -9515,7 +9513,6 @@ function mountUserscriptInboxPanel({
   }).finally(() => { loading = false; updateControls(); });
   async function findConversations({ all = false } = {}) {
     if (active || loading || loadFailed || busy()) return;
-    if (!all && !acknowledged.checked) { announce('Confirm that opening conversations may mark them read.'); acknowledged.focus(); return; }
     const epoch = ++operationEpoch;
     active = true; inventory = null; selected.clear(); rows.clear(); filter.value = ''; list.replaceChildren(); unsubscribe?.(); controller = null; updateControls();
     let found = null;
@@ -12801,7 +12798,7 @@ function mountPresenceGrowthPanel({
   readCampaigns, writeCampaigns, confirmAction, runBatch,
   readFollowingSnapshot = () => null, readReadDraft = () => null, writeReadDraft = null,
   readCurrentProfile = () => '', readSeedNative = null, inspectReadAccount = null,
-  canRunBatch = () => true,
+  canRunBatch = () => true, refreshOwnFollowing = null,
   busy = () => false, onStatus = () => {}, document = globalThis.document,
   window = globalThis.window, now = Date.now,
 } = {}) {
@@ -13034,18 +13031,26 @@ function mountPresenceGrowthPanel({
     preserveNewIntent();
     if (controller || busy()) return;
     const owner = account();
-    const following = readFollowing();
+    let following = readFollowing();
+    let snapshot = owner ? growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() }) : null;
+    // No separate trip to Mutual Checker: read the own Following here when it is missing or stale.
+    if (owner && (!Array.isArray(following) || !following.length || !snapshot) && typeof refreshOwnFollowing === 'function') {
+      setProgress('Reading your Following first…');
+      try { await refreshOwnFollowing(); } catch { /* the messages below explain what is still missing */ }
+      if (disposed) return;
+      following = readFollowing();
+      snapshot = growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() });
+    }
     const followingNames = new Set((Array.isArray(following) ? following : [])
       .map((entry) => growthUsername(entry?.username || entry)).filter(Boolean));
     const seeds = selection();
     if (!owner || !followingNames.size) {
-      setProgress('Check your own Following list in Mutual Checker first.'); return;
+      setProgress('Your Following could not be read. Run Check mutuals in Mutual Checker, then try again.'); return;
     }
     if (!seeds.length || seeds.length > 3 || seeds.some((name) => !followingNames.has(name))) {
-      setProgress('Enter one to three accounts found in your captured Following list.'); return;
+      setProgress('Enter one to three accounts you follow.'); return;
     }
-    const snapshot = growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() });
-    if (!snapshot) { setProgress('Read your own Following list again in Mutual Checker, then start this search.'); return; }
+    if (!snapshot) { setProgress('Your Following could not be confirmed. Run Check mutuals in Mutual Checker, then try again.'); return; }
     const fresh = createGrowthReadDraft({ actor: owner, followingSnapshot: snapshot, followers: readFollowers(), seeds,
       now: now(), id: globalThis.crypto?.randomUUID?.() || `read-${now()}-${Math.random().toString(16).slice(2)}` });
     if (persistedDraft) storeDraft(null);
@@ -13995,18 +14000,37 @@ function createFriendWatch({
       intervalHours: INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours,
       nextRunAt: state.lastRunAt ? computeNextRun(state.lastRunAt, INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours, random) : state.nextRunAt })),
     setNotify: enabled => update(state => ({ ...state, notify: enabled === true })),
-    addWatch: username => update(state => {
+    async addWatch(username) {
       const handle = name(username);
       if (!handle) throw new Error('Enter an Instagram username.');
-      if (!state.owner) throw new Error('Run Check now once so Friend Watch knows your Followers and Following.');
-      if (handle === state.owner.username) throw new Error('Your own account is always watched.');
-      if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
-      if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
-      const match = ['followers', 'following'].map(list => state.lists[listKey(state.owner.id, list)])
-        .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle);
-      if (!match) throw new Error(`@${handle} is not in your Followers or Following from the last check.`);
-      return { ...state, watch: [...state.watch, { instagramId: match[0], username: handle, addedAt: now() }] };
-    }),
+      const viewer = currentAccount();
+      if (!viewer) throw new Error('Open Instagram while signed in to use Friend Watch.');
+      const findFriend = state => (state.owner ? ['followers', 'following']
+        .map(list => state.lists[listKey(state.owner.id, list)])
+        .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle) : null);
+      // No separate "check first" step: read the account's own lists when they
+      // are missing or the friend is newer than the last check.
+      const before = load(viewer.accountKey);
+      const alreadyWatched = before.watch.some(entry => entry.username === handle);
+      if (!controller && !alreadyWatched && handle !== before.owner?.username && (!before.owner || !findFriend(before))) {
+        await run({ manual: true });
+      }
+      return update(state => {
+        if (!state.owner) {
+          throw new Error(`Friend Watch could not read your Followers and Following yet. ${state.lastResult?.detail || ''}`.trim());
+        }
+        if (handle === state.owner.username) throw new Error('Your own account is always watched.');
+        if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
+        if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
+        const match = findFriend(state);
+        if (!match) throw new Error(`@${handle} is not in your Followers or Following.`);
+        // Adding the first friend turns automatic checks on; it stays one switch to turn off.
+        const turnOn = state.watch.length === 0 && !state.enabled;
+        return { ...state, watch: [...state.watch, { instagramId: match[0], username: handle, addedAt: now() }],
+          enabled: state.enabled || turnOn,
+          nextRunAt: turnOn ? computeNextRun(now(), state.intervalHours, random) : state.nextRunAt };
+      });
+    },
     removeWatch: instagramId => update(state => ({ ...state,
       watch: state.watch.filter(entry => entry.instagramId !== id(instagramId)),
       lists: Object.fromEntries(Object.entries(state.lists).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
@@ -14174,7 +14198,15 @@ function mountFriendWatchPanel({
     }
     await watch.setNotify(notify.input.checked);
   }));
-  add.addEventListener('click', () => act(async () => { await watch.addWatch(addInput.value); addInput.value = ''; }, 'Friend added. Its first check saves a starting point.'));
+  add.addEventListener('click', () => act(async () => {
+    const handle = addInput.value.trim().replace(/^@/, '');
+    if (handle) onStatus(`Adding @${handle}…`);
+    await watch.addWatch(addInput.value);
+    addInput.value = '';
+    onStatus(watch.snapshot().state?.enabled
+      ? `Watching @${handle}. Friend Watch checks automatically; the first check saves a starting point.`
+      : `Watching @${handle}. Turn on Check automatically to get notified.`);
+  }));
   addInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } });
   check.addEventListener('click', () => act(async () => {
     const result = await watch.checkNow();
@@ -14220,6 +14252,8 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
   const LEGACY_QUEUE_KEY = 'instaToolboxManualQueueV1';
   const TAB_RUN_FIELD = 'instaToolboxAccountRunV1';
   const TAB_CHECKER_FIELD = 'instaToolboxCheckerDraftV1';
+  // Arriving on the own profile through the confirm-totals link runs the check once.
+  const CONFIRM_TOTALS_HASH = 'insta-toolbox-confirm-totals';
   const ACTIONABLE_STATUSES = new Set(['pending', 'ready', 'failed', 'paused']);
   const RESERVED = new Set([
     'accounts', 'about', 'api', 'developer', 'direct', 'emails', 'explore',
@@ -16664,7 +16698,14 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       return;
     }
     if (manualScanController) { status('Stop the list scan before checking mutuals.'); return; }
-    if (friendWatch?.busy()) { status('Friend Watch is checking. Wait for it or press Stop Friend Watch first.'); return; }
+    if (friendWatch?.busy()) {
+      // A check the user starts takes priority over a background Friend Watch read.
+      friendWatch.stop();
+      for (let attempt = 0; attempt < 50 && friendWatch.busy(); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (friendWatch.busy()) { status('Friend Watch is finishing a read. Try again in a moment.'); return; }
+    }
     if (inboxPanel?.busy()) { status('Stop inbox cleanup before checking mutuals.'); return; }
     if (presencePanel?.busy() || presenceGrowthPanel?.busy()) { status('Stop Presence before checking mutuals.'); return; }
     const dm = dmRunner?.snapshot();
@@ -16821,6 +16862,11 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       if (result.identitySource === 'session-actor'
         && [result.reasons.followers, result.reasons.following].includes('count-unverified')) {
         partialDetails.push(`Run Check mutuals from your profile page to confirm the totals.`);
+        if (openProfile) {
+          openProfile.href = `https://www.instagram.com/${result.username}/#${CONFIRM_TOTALS_HASH}`;
+          openProfile.textContent = 'Open your profile to confirm totals';
+          openProfile.hidden = false;
+        }
       }
       const mismatch = ` ${partialDetails.join(' ') || 'A bounded read limit was reached.'}`;
       status(
@@ -18189,6 +18235,11 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           && state.capture.verified?.following === true ? state.capture.following : [],
         readFollowers: () => state.capture.subjectUsername === inspectPresenceAccount().accountId
           && state.capture.verified?.followers === true ? state.capture.followers : [],
+        refreshOwnFollowing: async () => {
+          const input = query('[data-role="checker-username"]');
+          if (input) input.value = '';
+          await checkAccountRelationships();
+        },
         readFollowingSnapshot: () => ({
           subjectUsername: state.capture.subjectUsername,
           listType: 'following', verified: state.capture.verified?.following === true,
@@ -18305,6 +18356,15 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
     friendWatch.start();
+  }
+  if (location.hash === `#${CONFIRM_TOTALS_HASH}`) {
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+    const own = engine.detectAuthenticatedUsername?.() || '';
+    if (own && engine.normalizeUsername(location.pathname) === own) {
+      const input = query('[data-role="checker-username"]');
+      if (input) input.value = '';
+      setTimeout(() => { void checkAccountRelationships(); }, 1_500);
+    }
   }
   if (globalThis.InstaToolboxInboxPanel) {
     const inspectInboxAccount = () => {

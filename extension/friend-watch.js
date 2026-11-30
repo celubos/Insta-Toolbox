@@ -483,18 +483,37 @@ export function createFriendWatch({
       intervalHours: INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours,
       nextRunAt: state.lastRunAt ? computeNextRun(state.lastRunAt, INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours, random) : state.nextRunAt })),
     setNotify: enabled => update(state => ({ ...state, notify: enabled === true })),
-    addWatch: username => update(state => {
+    async addWatch(username) {
       const handle = name(username);
       if (!handle) throw new Error('Enter an Instagram username.');
-      if (!state.owner) throw new Error('Run Check now once so Friend Watch knows your Followers and Following.');
-      if (handle === state.owner.username) throw new Error('Your own account is always watched.');
-      if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
-      if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
-      const match = ['followers', 'following'].map(list => state.lists[listKey(state.owner.id, list)])
-        .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle);
-      if (!match) throw new Error(`@${handle} is not in your Followers or Following from the last check.`);
-      return { ...state, watch: [...state.watch, { instagramId: match[0], username: handle, addedAt: now() }] };
-    }),
+      const viewer = currentAccount();
+      if (!viewer) throw new Error('Open Instagram while signed in to use Friend Watch.');
+      const findFriend = state => (state.owner ? ['followers', 'following']
+        .map(list => state.lists[listKey(state.owner.id, list)])
+        .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle) : null);
+      // No separate "check first" step: read the account's own lists when they
+      // are missing or the friend is newer than the last check.
+      const before = load(viewer.accountKey);
+      const alreadyWatched = before.watch.some(entry => entry.username === handle);
+      if (!controller && !alreadyWatched && handle !== before.owner?.username && (!before.owner || !findFriend(before))) {
+        await run({ manual: true });
+      }
+      return update(state => {
+        if (!state.owner) {
+          throw new Error(`Friend Watch could not read your Followers and Following yet. ${state.lastResult?.detail || ''}`.trim());
+        }
+        if (handle === state.owner.username) throw new Error('Your own account is always watched.');
+        if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
+        if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
+        const match = findFriend(state);
+        if (!match) throw new Error(`@${handle} is not in your Followers or Following.`);
+        // Adding the first friend turns automatic checks on; it stays one switch to turn off.
+        const turnOn = state.watch.length === 0 && !state.enabled;
+        return { ...state, watch: [...state.watch, { instagramId: match[0], username: handle, addedAt: now() }],
+          enabled: state.enabled || turnOn,
+          nextRunAt: turnOn ? computeNextRun(now(), state.intervalHours, random) : state.nextRunAt };
+      });
+    },
     removeWatch: instagramId => update(state => ({ ...state,
       watch: state.watch.filter(entry => entry.instagramId !== id(instagramId)),
       lists: Object.fromEntries(Object.entries(state.lists).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),

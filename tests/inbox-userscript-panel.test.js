@@ -188,11 +188,10 @@ function fixture(options = {}) {
     return matches[0];
   };
   const selection = () => container.all().find(node => node.getAttribute('aria-label') === 'Conversations to clean up');
-  const acknowledgement = container.all().find(node => node.tagName === 'INPUT' && node.type === 'checkbox');
   return {
     panel, container, document, viewer, confirmations, checkpoints, saveAttempts, starts, dispatches, statuses, navigation, lockNames,
-    button, selection, acknowledgement,
-    async find() { await panel.ready; acknowledgement.checked = true; await button('Find conversations').click(); },
+    button, selection,
+    async find() { await panel.ready; await button('Find conversations').click(); },
     async select(index) { const input = selection().all().filter(node => node.tagName === 'INPUT')[index]; input.checked = true; await input.fire('change'); },
     fire(name) { for (const listener of [...lifecycle.get(name) || []]) listener(); },
     visibleText() {
@@ -206,11 +205,10 @@ function fixture(options = {}) {
 test('Find, select, review and Cancel navigate only and never remove or save authority', { timeout: 10_000 }, async t => {
   const f = fixture(); t.after(() => f.dispose());
   await f.panel.ready;
-  await f.button('Find conversations').click();
-  assert.equal(f.navigation.length, 0, 'read-receipt acknowledgment is required');
-  assert.match(f.statuses.at(-1), /mark them read/);
-  assert.equal(f.document.activeElement, f.acknowledgement);
+  // One click: the read-receipt note is shown as text, not a required checkbox.
+  assert.match(f.visibleText(), /may mark them read/);
   await f.find();
+  assert.ok(f.navigation.length > 0, 'Find opens conversations without an extra checkbox');
   assert.equal(f.selection().children.length, 2);
   assert.equal(f.button('Review 0 conversations').disabled, true);
   assert.match(f.container.textContent, /may not include your whole inbox/);

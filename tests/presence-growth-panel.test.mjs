@@ -28,8 +28,9 @@ class Element {
   remove() {}
 }
 
-function fixture() {
+function fixture({ initialFollowing = ['seed', 'already'], refreshOwnFollowing = null } = {}) {
   let clock = 100 * 86_400_000;
+  let following = initialFollowing;
   let campaigns = [];
   let viewer = { accountVerified: true, usable: true, accountId: 'owner' };
   let approval = true;
@@ -42,11 +43,12 @@ function fixture() {
   const container = document.createElement('div');
   const panel = mountPresenceGrowthPanel({ container, document,
     inspectAccount: () => viewer,
-    readFollowing: () => ['seed', 'already'],
+    readFollowing: () => following,
     readFollowers: () => [],
-    readFollowingSnapshot: () => ({ subjectUsername: 'owner', listType: 'following', verified: true,
+    readFollowingSnapshot: () => (following.length ? { subjectUsername: 'owner', listType: 'following', verified: true,
       source: 'authenticated-web', capturedAt: new Date(100 * 86_400_000).toISOString(), complete: true,
-      accounts: ['seed', 'already'].map(username => ({ username, source: 'authenticated-instagram-web' })) }),
+      accounts: following.map(username => ({ username, source: 'authenticated-instagram-web' })) } : null),
+    refreshOwnFollowing: refreshOwnFollowing && (async () => { await refreshOwnFollowing(); following = ['seed', 'already']; }),
     scanSeed: async (username) => { scans.push(username); return {
       username, source: 'authenticated-instagram-web', userId: '100', subjectInstagramId: '100',
       capturedAt: new Date(clock).toISOString(),
@@ -156,4 +158,17 @@ test('collapsed growth keeps account-bound due reviews discoverable without disp
   app.campaigns()[0].unfollowed.candidate = 107 * 86_400_000;
   app.panel.render();
   assert.equal(app.summary.textContent, 'Grow through mutuals', 'finished reviews leave no stale reminder');
+});
+
+test('Growth reads your own Following itself instead of sending you to Mutual Checker first', async () => {
+  let refreshed = 0;
+  const app = fixture({ initialFollowing: [], refreshOwnFollowing: async () => { refreshed += 1; } });
+  app.input.value = 'seed';
+  await app.panel.findCandidates();
+  assert.equal(refreshed, 1);
+  assert.deepEqual(app.scans, ['seed'], 'the search continues after the automatic read');
+  const without = fixture({ initialFollowing: [] });
+  without.input.value = 'seed';
+  await without.panel.findCandidates();
+  assert.deepEqual(without.scans, [], 'no read source means no network scan');
 });

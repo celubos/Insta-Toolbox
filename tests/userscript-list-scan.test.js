@@ -41,7 +41,7 @@ function fixture() {
     .map(name => [name, { disabled: false }]));
   const state = { capture: freshCapture(), run: { status: 'idle', queue: ['untouched.target'] } };
   const context = vm.createContext({ AbortController, state, actions: {},
-    manualScanController: null, relationshipController: null, friendWatch: null, relationshipProgress: null, relationshipPartialResult: null,
+    manualScanController: null, relationshipController: null, friendWatch: null, CONFIRM_TOTALS_HASH: "insta-toolbox-confirm-totals", relationshipProgress: null, relationshipPartialResult: null,
     inboxPanel: null, presencePanel: null, presenceGrowthPanel: null, dmCleanupController: null, accountActionController: null,
     dmRunner: { snapshot: () => ({ canStop: false }) },
     presenceInputs: null, presenceCapture: null,
@@ -325,6 +325,10 @@ test('a session-bound self check away from the profile saves an ID-bound partial
   assert.deepEqual({ ...f.state.capture.complete }, { followers: false, following: false });
   assert.match(f.messages.at(-1), /a fresh exact profile total could not be verified/);
   assert.match(f.messages.at(-1), /Run Check mutuals from your profile page to confirm the totals\./);
+  // One click: the link opens the own profile and runs the confirming check there.
+  assert.equal(f.fields['checker-open-profile'].hidden, false);
+  assert.equal(f.fields['checker-open-profile'].href, 'https://www.instagram.com/fixture.owner/#insta-toolbox-confirm-totals');
+  assert.equal(f.fields['checker-open-profile'].textContent, 'Open your profile to confirm totals');
   assert.match(f.details.at(-1), /— partial\./);
 });
 
@@ -384,4 +388,16 @@ test('late primary results, replaced workspaces, and save failure cannot overwri
   const pending = failedSave.context.checkAccountRelationships(); failedSave.resolve(nativeComparison()); await pending;
   assert.equal(failedSave.state.capture, failedOld); assert.equal(failedSave.saved.length, 0);
   assert.match(failedSave.details.at(-1), /Storage failed.*Saved comparison unchanged/);
+});
+
+test('a check you start pauses a background Friend Watch read instead of refusing', async () => {
+  const f = fixture();
+  let running = true;
+  let stops = 0;
+  f.context.friendWatch = { busy: () => running, stop: () => { stops += 1; running = false; } };
+  const pending = f.context.checkAccountRelationships();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(stops, 1);
+  assert.ok(f.request(), 'the mutual check started');
+  f.reject(Object.assign(new Error('stop for the test'), { code: 'stopped' })); await pending;
 });

@@ -152,7 +152,15 @@ export function mountFriendWatchPanel({
     }
     await watch.setNotify(notify.input.checked);
   }));
-  add.addEventListener('click', () => act(async () => { await watch.addWatch(addInput.value); addInput.value = ''; }, 'Friend added. Its first check saves a starting point.'));
+  add.addEventListener('click', () => act(async () => {
+    const handle = addInput.value.trim().replace(/^@/, '');
+    if (handle) onStatus(`Adding @${handle}…`);
+    await watch.addWatch(addInput.value);
+    addInput.value = '';
+    onStatus(watch.snapshot().state?.enabled
+      ? `Watching @${handle}. Friend Watch checks automatically; the first check saves a starting point.`
+      : `Watching @${handle}. Turn on Check automatically to get notified.`);
+  }));
   addInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } });
   check.addEventListener('click', () => act(async () => {
     const result = await watch.checkNow();

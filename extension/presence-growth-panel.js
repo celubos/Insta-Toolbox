@@ -16,7 +16,7 @@ export function mountPresenceGrowthPanel({
   readCampaigns, writeCampaigns, confirmAction, runBatch,
   readFollowingSnapshot = () => null, readReadDraft = () => null, writeReadDraft = null,
   readCurrentProfile = () => '', readSeedNative = null, inspectReadAccount = null,
-  canRunBatch = () => true,
+  canRunBatch = () => true, refreshOwnFollowing = null,
   busy = () => false, onStatus = () => {}, document = globalThis.document,
   window = globalThis.window, now = Date.now,
 } = {}) {
@@ -249,18 +249,26 @@ export function mountPresenceGrowthPanel({
     preserveNewIntent();
     if (controller || busy()) return;
     const owner = account();
-    const following = readFollowing();
+    let following = readFollowing();
+    let snapshot = owner ? growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() }) : null;
+    // No separate trip to Mutual Checker: read the own Following here when it is missing or stale.
+    if (owner && (!Array.isArray(following) || !following.length || !snapshot) && typeof refreshOwnFollowing === 'function') {
+      setProgress('Reading your Following first…');
+      try { await refreshOwnFollowing(); } catch { /* the messages below explain what is still missing */ }
+      if (disposed) return;
+      following = readFollowing();
+      snapshot = growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() });
+    }
     const followingNames = new Set((Array.isArray(following) ? following : [])
       .map((entry) => growthUsername(entry?.username || entry)).filter(Boolean));
     const seeds = selection();
     if (!owner || !followingNames.size) {
-      setProgress('Check your own Following list in Mutual Checker first.'); return;
+      setProgress('Your Following could not be read. Run Check mutuals in Mutual Checker, then try again.'); return;
     }
     if (!seeds.length || seeds.length > 3 || seeds.some((name) => !followingNames.has(name))) {
-      setProgress('Enter one to three accounts found in your captured Following list.'); return;
+      setProgress('Enter one to three accounts you follow.'); return;
     }
-    const snapshot = growthFollowingSnapshot(readFollowingSnapshot(), { actor: owner, now: now() });
-    if (!snapshot) { setProgress('Read your own Following list again in Mutual Checker, then start this search.'); return; }
+    if (!snapshot) { setProgress('Your Following could not be confirmed. Run Check mutuals in Mutual Checker, then try again.'); return; }
     const fresh = createGrowthReadDraft({ actor: owner, followingSnapshot: snapshot, followers: readFollowers(), seeds,
       now: now(), id: globalThis.crypto?.randomUUID?.() || `read-${now()}-${Math.random().toString(16).slice(2)}` });
     if (persistedDraft) storeDraft(null);
