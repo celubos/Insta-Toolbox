@@ -93,7 +93,7 @@ The per-hour limit must allow the daily one: hourly × 16 has to be at least dai
   - "Following @x (12 of 150 today)";
   - "Resting until 3:40 PM: hourly follow limit";
   - "Stopped: Instagram blocked actions. Try again tomorrow."
-- **Below the status:** today's counters against their limits, the countdown to the next action, and **Show Instagram**.
+- **Below the status:** today's counters against their limits, the countdown to the next action, and **Show Instagram**. A dry run stops by itself after 25 planned steps.
 - **Sources:** add or remove accounts, with a recommendation of five or more.
 - **Activities:**
   - follow sources' followers;

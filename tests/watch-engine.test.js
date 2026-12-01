@@ -387,6 +387,23 @@ test('a friend\'s long list stops at the budget reserve and waits; your own list
   assert.ok(ctx.world.requests.slice(before).some((request) => request.includes('/200/')), 'the friend\'s read continues');
 });
 
+test('a pause for Watch\'s own hourly budget ends when the budget has room, as after a restart', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'] };
+  await ctx.store.transact(['meta'], ({ meta }) => {
+    meta.backoff = { until: ctx.clock.now + 40 * MINUTE, reason: 'budget' };
+  });
+  await ctx.engine.tick();
+  const meta = await ctx.store.read('meta');
+  assert.ok(!(meta.backoff.until > ctx.clock.now), 'the stale pause is cleared');
+  assert.ok(meta.personStatus['100'].followers.whole, 'checks run again');
+  // Instagram's own slow-down is never cleared early.
+  await ctx.store.transact(['meta'], ({ meta: draft }) => { draft.backoff = { until: ctx.clock.now + 40 * MINUTE, step: 1 }; });
+  ctx.clock.now += 16 * MINUTE;
+  await ctx.engine.tick();
+  assert.ok((await ctx.store.read('meta')).backoff.until > ctx.clock.now);
+});
+
 test('a long friend list is read in steps between other reads, then becomes the baseline', async () => {
   const ctx = await setup({ people: [{ id: '200', username: 'big_friend' }] });
   const big = ids(1, 620);

@@ -5,7 +5,7 @@ import { emptyLiveState } from '../extension/live/planner.js';
 import { WatchError } from '../extension/watch/errors.js';
 import { createWatchStore } from '../extension/watch/store.js';
 import {
-  DRY_RUN_MAX_WAIT_MS, SETTINGS_KEY, cleanLiveSettings, createLiveLikeMe, liveCounters, mergeLiveSettings, pickPosts, stateKey,
+  DRY_RUN_MAX_WAIT_MS, DRY_RUN_STEPS, SETTINGS_KEY, cleanLiveSettings, createLiveLikeMe, liveCounters, mergeLiveSettings, pickPosts, stateKey,
 } from '../desktop/live-like-me.mjs';
 
 const MINUTE = 60_000;
@@ -345,6 +345,19 @@ test('dry run plans and logs without clicking, with waits of 3 seconds at most',
   assert.equal(new Set(planned.map((entry) => entry.username)).size, planned.length, 'each person is planned once');
   assert.deepEqual(snapshot.summary.total, { follows: 0, unfollows: 0, likes: 0 }, 'nothing is recorded as done');
   assert.ok(h.client.calls.includes('/fan_1/'), 'targets are still read, so you can check them');
+});
+
+test('a dry run stops by itself after its planned steps', async (t) => {
+  // Live 2026-12-01: a dry run records no actions, so no limit ended it.
+  const h = await harness(t, { client: sourceClient({ fans: 80 }), settings: { dryRun: true } });
+  await h.runner.start();
+  for (let turn = 0; turn < 200 && h.runner.looping; turn += 1) await next(h);
+  await h.runner.settled();
+  const snapshot = await h.runner.snapshot();
+  assert.equal(snapshot.state, 'stopped');
+  assert.match(snapshot.statusText, /Dry run finished: 25 steps planned/);
+  assert.equal(snapshot.log.filter((entry) => entry.dryRun === true).length, DRY_RUN_STEPS);
+  assert.equal(h.executor.calls.length, 0, 'nothing is clicked');
 });
 
 test('a rate-limit answer pauses Watch and Live Like Me together', async (t) => {

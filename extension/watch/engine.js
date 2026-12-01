@@ -398,7 +398,9 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
     await store.transact(['meta'], ({ meta: draft }) => {
       const at = now();
       if (failed.kind === 'rate-limited') draft.backoff = backoffAfterLimit(draft.backoff, at, failed.retryAfterMs);
-      else if (failed.kind === 'budget') draft.backoff = { ...(draft.backoff || {}), until: at + (failed.retryAfterMs || 15 * MINUTE) };
+      // The hourly budget is counted in memory, so this pause is ours, not
+      // Instagram's: it ends early once the budget has room again.
+      else if (failed.kind === 'budget') draft.backoff = { ...(draft.backoff || {}), until: at + (failed.retryAfterMs || 15 * MINUTE), reason: 'budget' };
       else draft.backoff = { ...(draft.backoff || {}), until: at + 15 * MINUTE };
       draft.status = {
         state: failed.kind === 'rate-limited' || failed.kind === 'budget' ? 'paused' : 'needs-you',
@@ -420,6 +422,13 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       for (;;) {
         if (signal?.aborted) return { ran, stopped: true };
         let meta = await store.read('meta');
+        if (meta.backoff?.reason === 'budget' && meta.backoff.until > now() && (client.budget?.remaining?.() ?? 0) > 0) {
+          await store.transact(['meta'], ({ meta: draft }) => {
+            draft.backoff = { ...draft.backoff, until: 0 };
+            delete draft.backoff.reason;
+          });
+          meta = await store.read('meta');
+        }
         if (meta.owner && !meta.owner.username && !(meta.backoff?.until > now())) {
           // An account saved without its username (Instagram's page layout
           // can hide it) learns it here. This never stops other checks.

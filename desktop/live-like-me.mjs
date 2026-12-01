@@ -42,6 +42,9 @@ export const SNAPSHOT_LOG_ENTRIES = 200;
 export const READ_RESERVE = 60;
 export const FOLLOWERS_FRESH_MS = DAY;
 export const MAX_SKIP_STREAK = 5;
+// A dry run records no actions, so no limit would ever end it; it stops by
+// itself after this many planned steps.
+export const DRY_RUN_STEPS = 25;
 const SLEEP_CHUNK_MS = 30 * MINUTE;
 const NO_ENGAGE = Object.freeze({ feedLikes: false, storyViews: false });
 const NO_ACCOUNT = 'Watch has not confirmed your Instagram account yet. Sign in in the app\'s Instagram tab and finish setting up Watch.';
@@ -160,6 +163,7 @@ export function createLiveLikeMe({
   let nextAt = 0;
   let disposed = false;
   let skipStreak = 0;
+  let dryRunSteps = 0;
   let queue = Promise.resolve();
   let saving = Promise.resolve();
   const dryPlanned = new Set();
@@ -329,6 +333,13 @@ export function createLiveLikeMe({
   function afterResult(step, result) {
     if (settings.dryRun) {
       if (step.kind === 'unfollow') dryPlanned.add(step.username);
+      dryRunSteps += 1;
+      if (dryRunSteps >= DRY_RUN_STEPS && running()) {
+        state = stopRoutine(state, {
+          now: now(),
+          reason: `Dry run finished: ${DRY_RUN_STEPS} steps planned. Nothing was clicked; the log shows who it would follow.`,
+        });
+      }
       return;
     }
     if (step.kind === 'unfollow' && !result.ok && (result.kind === 'skipped' || result.kind === 'failed')) {
@@ -574,6 +585,7 @@ export function createLiveLikeMe({
     if (status.state === 'paused') state.log.at(-1).kind = 'resume';
     state.failureStreak = 0;
     skipStreak = 0;
+    dryRunSteps = 0;
     dryPlanned.clear();
     current = null;
     await save();
