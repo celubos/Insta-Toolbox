@@ -153,13 +153,28 @@ function isShown(ctx, node) {
   return !rect || (rect.width > 0 && rect.height > 0);
 }
 
+// A control's text without its icons: an svg's <title> is part of
+// textContent but not of what is shown. Live 2026-12-01, the Following
+// button read "followingdown chevron icon" by textContent.
+function textWithoutIcons(node) {
+  let text = '';
+  for (const child of node.childNodes || node.children || []) {
+    if (child.nodeType === 3) text += child.nodeValue ?? '';
+    else if (String(child.tagName || child.tag || '').toLowerCase() !== 'svg') text += textWithoutIcons(child);
+  }
+  if (!(node.childNodes || node.children)?.length && node.nodeType !== 3) text += node.text ?? '';
+  return text;
+}
+
 function controlNames(node) {
   const names = [];
   const add = (value) => {
     const label = normalizeLabel(value);
-    if (label && label.length <= 60) names.push(label);
+    if (label && label.length <= 60 && !names.includes(label)) names.push(label);
   };
   add(node.getAttribute ? node.getAttribute('aria-label') : '');
+  if (typeof node.innerText === 'string') add(node.innerText);
+  add(textWithoutIcons(node));
   add(node.textContent);
   for (const child of node.querySelectorAll('[aria-label]')) add(child.getAttribute('aria-label'));
   for (const child of node.querySelectorAll('title')) add(child.textContent);
@@ -375,7 +390,7 @@ async function likeAction(ctx, args) {
 // --- The script ---
 
 export const PAGE_FUNCTIONS = Object.freeze([
-  normalizeLabel, cleanName, pathUsername, hrefPath, isShown, controlNames, kindOf, findControls, pageProblem,
+  normalizeLabel, cleanName, pathUsername, hrefPath, isShown, textWithoutIcons, controlNames, kindOf, findControls, pageProblem,
   profileHeader, relationship, postShortcodes, onPost, postLikeControl, dialogNamesUsername, unfollowConfirmation,
   waitFor, stuck, followAction, unfollowAction, likeAction,
 ]);

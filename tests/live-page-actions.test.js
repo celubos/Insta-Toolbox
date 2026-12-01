@@ -217,6 +217,18 @@ test('follow clicks Follow once and is confirmed by Following or Requested', asy
   assert.equal((await pageActions.followAction(elsewhere.ctx, { username: 'new_person' })).kind, 'failed');
   assert.equal(elsewhere.control.clicks, 0);
 
+  // Live 2026-12-01: the Following button carries a down-chevron svg whose
+  // <title> joins its textContent ("followingdown chevron icon"). All three
+  // live follows went through but were reported as not confirmed.
+  const chevron = profilePage();
+  chevron.control.onClick = (node) => {
+    node.textContent = 'Following';
+    node.append(new FakeElement('svg', {}, [t('title', 'Down chevron icon')], { rect: { width: 12, height: 12 } }));
+  };
+  assert.deepEqual(await pageActions.followAction(chevron.ctx, { username: 'new_person' }),
+    { ok: true, state: 'following', posts: ['AAAAA1', 'BBBBB2', 'CCCCC3'] });
+  assert.equal(chevron.control.textContent.toLowerCase(), 'followingdown chevron icon', 'the page really reads like this');
+
   const flipsBack = profilePage();
   let reads = 0;
   flipsBack.control.onClick = (node) => { node.textContent = 'Following'; };
