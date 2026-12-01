@@ -75,6 +75,10 @@
     "files": [
       "desktop/**/*",
       "extension/watch/**/*",
+      "browser-extension/dashboard.html",
+      "browser-extension/dashboard.css",
+      "browser-extension/dashboard.js",
+      "browser-extension/dashboard-model.js",
       "assets/**/*",
       "src/app-loader.js",
       "src/app.parts/**/*",
@@ -89,6 +93,14 @@
       "package.json",
       "LICENSE",
       "THIRD_PARTY_NOTICES.md"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "slaveofsolace",
+        "repo": "Insta-Toolbox",
+        "releaseType": "release"
+      }
     ],
     "directories": {
       "output": "dist/desktop"
@@ -142,5 +154,8 @@
     "electron": "44.9.1",
     "electron-builder": "26.15.3",
     "fake-indexeddb": "6.2.5"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }
