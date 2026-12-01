@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, inspectZipArchive } from '../src/core/zip.js';
 import { expectedExtensionArchiveEntries } from './extension-package-files.mjs';
 import { webRuntimeFiles } from './web-package-files.mjs';
+import { BROWSER_EXTENSION_ARCHIVE, browserExtensionArchiveEntries, validateManifest } from './build-browser-extension.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepositoryRoot = path.resolve(scriptDirectory, '..');
@@ -170,6 +171,39 @@ export function verifyExtensionReleaseArchive(input, version) {
   return archive.entries.map((entry) => entry.path).sort();
 }
 
+// From 5.0.0 the release also ships the Watch browser extension.
+export function shipsBrowserExtension(version) {
+  return Number(String(version).split('.')[0]) >= 5;
+}
+
+export async function verifyBrowserExtensionReleaseArchive(input, version) {
+  const archiveBytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const archive = inspectZipArchive(archiveBytes, {
+    limits: { maxEntries: 64, maxEntryBytes: maxCoreArtifactBytes, maxTotalUncompressedBytes: 128 * 1024 * 1024 },
+  });
+  const names = archive.entries.map((entry) => entry.path).sort();
+  if (JSON.stringify(names) !== JSON.stringify(browserExtensionArchiveEntries)) {
+    throw new Error('Browser extension archive does not contain the exact generated file set.');
+  }
+  const entries = new Map(archive.entries.map((entry) => [entry.path, entry]));
+  for (const entry of archive.entries) storedEntryBytes(archiveBytes, entry);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let manifest;
+  try {
+    manifest = JSON.parse(decoder.decode(storedEntryBytes(archiveBytes, entries.get('manifest.json'))));
+  } catch {
+    throw new Error('Browser extension manifest.json is not valid UTF-8 JSON.');
+  }
+  if (manifest?.version !== version) throw new Error(`Browser extension version does not match ${version}.`);
+  const problems = await validateManifest(manifest);
+  if (problems.length) throw new Error(`Browser extension manifest failed its checks: ${problems.join('; ')}`);
+  const license = decoder.decode(storedEntryBytes(archiveBytes, entries.get('LICENSE')));
+  if (!license.includes('MIT License') || !license.includes('Permission is hereby granted')) {
+    throw new Error('Browser extension archive contains an incomplete LICENSE.');
+  }
+  return names;
+}
+
 export function verifyWebReleaseArchive(input, version) {
   const archiveBytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const archive = inspectZipArchive(archiveBytes, {
@@ -306,7 +340,14 @@ export async function generateReleaseChecksums({
   }
   verifyWebReleaseArchive(webBytes, version);
 
-  const artifacts = [userscript, extension, web, ...await availableDesktopArtifacts(root, version)];
+  const artifacts = [userscript, extension, web];
+  if (shipsBrowserExtension(version)) {
+    const browserExtensionPath = path.join(root, 'dist', BROWSER_EXTENSION_ARCHIVE);
+    const browserExtension = await releaseFile(root, browserExtensionPath, { maxBytes: maxCoreArtifactBytes });
+    await verifyBrowserExtensionReleaseArchive(await readFile(browserExtensionPath), version);
+    artifacts.push(browserExtension);
+  }
+  artifacts.push(...await availableDesktopArtifacts(root, version));
   if (artifacts.length > maxArtifactCount) throw new Error(`Too many release artifacts; maximum is ${maxArtifactCount}.`);
   const totalBytes = artifacts.reduce((sum, artifact) => sum + artifact.size, 0);
   if (totalBytes > maxTotalArtifactBytes) throw new Error('Release artifacts exceed the bounded total size.');

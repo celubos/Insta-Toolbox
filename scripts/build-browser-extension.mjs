@@ -23,6 +23,12 @@ export const STATIC_FILES = Object.freeze([
   'query-learner.js', 'page-relay.js', 'gm-shim.js',
 ]);
 export const ICON_FILES = Object.freeze(['icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png']);
+// The exact file set of the release ZIP, shared with the release verifier.
+export const BROWSER_EXTENSION_ARCHIVE = 'insta-toolbox-extension.zip';
+export const browserExtensionArchiveEntries = Object.freeze([
+  'manifest.json', 'service-worker.js', 'toolbox.js', ...STATIC_FILES,
+  ...ICON_FILES.map((file) => `icons/${file}`), 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+].sort());
 export const ALLOWED_PERMISSIONS = Object.freeze(['alarms', 'declarativeNetRequestWithHostAccess', 'notifications', 'offscreen', 'storage', 'unlimitedStorage']);
 export const FORBIDDEN_PERMISSIONS = Object.freeze(['cookies', 'webRequest', 'webRequestBlocking', 'debugger', 'scripting', 'history', 'tabs', 'management']);
 export const OPTIONAL_PERMISSIONS = Object.freeze(['background', 'nativeMessaging']);
@@ -123,7 +129,10 @@ async function build() {
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, entry.data);
   }
-  const zipName = 'insta-toolbox-extension.zip';
+  const zipName = BROWSER_EXTENSION_ARCHIVE;
+  if (JSON.stringify(entries.map((entry) => entry.name).sort()) !== JSON.stringify(browserExtensionArchiveEntries)) {
+    throw new Error('The extension ZIP file set changed; update browserExtensionArchiveEntries.');
+  }
   await writeFile(path.join(root, 'dist', zipName), storedZip(entries));
   console.log(`Built dist/browser-extension (${entries.length} files) and dist/${zipName}.`);
 }

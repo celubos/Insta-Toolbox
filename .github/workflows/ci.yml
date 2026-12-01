@@ -27,7 +27,7 @@ jobs:
         run: pnpm run assemble
       - name: Syntax checks
         run: |
-          find desktop extension scripts src tests userscripts -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
+          find browser-extension desktop extension scripts src tests userscripts -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
       - name: Core tests
         run: pnpm test
       - name: Full dependency audit
@@ -50,12 +50,18 @@ jobs:
           # Ubuntu hosted runners disable the user-namespace sandbox through AppArmor.
           INSTA_TOOLBOX_CHROME_ACCEPTANCE_NO_SANDBOX: "1"
         run: xvfb-run --auto-servernum pnpm run qa:chrome
+      - name: Watch extension build and real Chrome acceptance
+        env:
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
+          INSTA_TOOLBOX_CHROME_ACCEPTANCE_NO_SANDBOX: "1"
+        run: xvfb-run --auto-servernum pnpm run qa:browser-extension
       - name: Upload tested browser companions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: insta-toolbox-browser-companions-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             dist/Insta-Toolbox-Extension-*.zip
+            dist/insta-toolbox-extension.zip
             userscripts/insta-toolbox.user.js
           if-no-files-found: error
           retention-days: 7

@@ -154,3 +154,43 @@ test('release workflow retains main CI, protected environment, checksum and prov
   ]) assert.ok(workflow.includes(required), required);
   assert.equal((workflow.match(/uses: actions\/download-artifact@/g) || []).length, 5);
 });
+
+// 5.0.0 adds the Watch browser extension to the tested set and to the
+// published files, with the same exact-checksum and archive checks.
+async function browserExtensionZip(version, overrides = {}) {
+  const { storedZip } = await import('../scripts/lib/stored-zip.mjs');
+  const { browserExtensionArchiveEntries } = await import('../scripts/build-browser-extension.mjs');
+  const manifest = JSON.parse(await readFile(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8'));
+  const contents = new Map([
+    ['manifest.json', JSON.stringify({ ...manifest, version, ...overrides })],
+    ['LICENSE', 'MIT License\nPermission is hereby granted.\n'],
+  ]);
+  return storedZip(browserExtensionArchiveEntries.map(name => ({ name, data: contents.get(name) || `fixture:${name}\n` })));
+}
+
+test('5.0 promotion verifies seven tested files and publishes the userscript and the extension', async t => {
+  const f = await fixture(t, '5.0.0');
+  f.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('5.0.0'));
+  await writeFile(path.join(f.incoming, 'insta-toolbox-extension.zip'), f.artifacts.get('insta-toolbox-extension.zip'));
+  await f.writeManifest();
+  const result = await f.promote();
+  assert.equal(result.mode, 'userscript');
+  assert.deepEqual(result.names, ['insta-toolbox.user.js', 'insta-toolbox-extension.zip']);
+  assert.deepEqual((await readdir(f.output)).sort(), ['SHA256SUMS.txt', 'insta-toolbox-extension.zip', 'insta-toolbox.user.js']);
+  for (const name of result.names) assert.deepEqual(await readFile(path.join(f.output, name)), f.artifacts.get(name));
+});
+
+test('5.0 promotion refuses a missing or mismatched extension archive', async t => {
+  const missing = await fixture(t, '5.0.0');
+  await assert.rejects(missing.promote(), /seven tested files/);
+  const wrongVersion = await fixture(t, '5.0.0');
+  wrongVersion.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('4.9.9'));
+  await writeFile(path.join(wrongVersion.incoming, 'insta-toolbox-extension.zip'), wrongVersion.artifacts.get('insta-toolbox-extension.zip'));
+  await wrongVersion.writeManifest();
+  await assert.rejects(wrongVersion.promote(), /Browser extension version does not match 5\.0\.0/);
+  const widened = await fixture(t, '5.0.0');
+  widened.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('5.0.0', { host_permissions: ['<all_urls>'] }));
+  await writeFile(path.join(widened.incoming, 'insta-toolbox-extension.zip'), widened.artifacts.get('insta-toolbox-extension.zip'));
+  await widened.writeManifest();
+  await assert.rejects(widened.promote(), /manifest failed its checks/);
+});
