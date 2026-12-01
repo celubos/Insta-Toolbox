@@ -12,3 +12,4 @@ overrides:
   "@xmldom/xmldom@<0.8.15": 0.8.15
   "http-cache-semantics@<4.3.0": 4.3.0
   "undici@^6.0.0": 6.29.1
+  "cross-spawn@>=7.0.0 <7.1.0": 7.1.2
