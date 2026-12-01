@@ -41,7 +41,10 @@ export function normalizeExtensionIds(ids) {
 export const allowedOrigin = (id) => `chrome-extension://${id}/`;
 
 export function buildHostManifest({ launcherPath, extensionIds }) {
-  if (!launcherPath || !path.isAbsolute(launcherPath)) throw new Error('The host launcher needs an absolute path.');
+  // A Windows or a macOS/Linux launcher, whatever system builds the manifest
+  // (CI runs the Windows cases on Linux).
+  const absolute = (value) => path.win32.isAbsolute(value) || path.posix.isAbsolute(value);
+  if (!launcherPath || !absolute(String(launcherPath))) throw new Error('The host launcher needs an absolute path.');
   return {
     name: HOST_NAME,
     description: HOST_DESCRIPTION,

@@ -309,6 +309,17 @@ function unfollowPage({ dialogNames = true, confirm = 'Unfollow' } = {}) {
   return page;
 }
 
+test('an unfollow dialog names the account only as a whole username', () => {
+  const names = PAGE_FUNCTIONS.find((fn) => fn.name === 'dialogNamesUsername');
+  const dialog = (text) => t('div', text, { role: 'dialog' });
+  assert.equal(names(dialog('Unfollow @new.person?'), 'new.person'), true);
+  assert.equal(names(dialog('new.person'), 'new.person'), true);
+  assert.equal(names(dialog('Unfollow new.person.two?'), 'new.person'), false, 'a longer name is another account');
+  assert.equal(names(dialog('Unfollow anew.person?'), 'new.person'), false);
+  assert.equal(names(dialog('Unfollow newxperson?'), 'new.person'), false, 'a dot is a dot, not any character');
+  assert.equal(names(dialog('Unfollow new_person and new.person?'), 'new.person'), true, 'a later whole match counts');
+});
+
 test('unfollow opens Following, clicks the exact Unfollow of a dialog naming the account, and confirms Follow', async () => {
   const page = unfollowPage();
   assert.deepEqual(await pageActions.unfollowAction(page.ctx, { username: 'new_person' }), { ok: true, state: 'follow', posts: [] });

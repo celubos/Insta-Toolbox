@@ -294,8 +294,15 @@ function dialogNamesUsername(dialog, username) {
   for (const link of dialog.querySelectorAll('a[href]')) {
     if (pathUsername(hrefPath(link)) === username) return true;
   }
-  const escaped = username.replace(/\./g, '\\.');
-  return new RegExp(`(^|[^a-z0-9._])@?${escaped}(?=$|[^a-z0-9._])`).test(String(dialog.textContent || '').toLowerCase());
+  // The name as a whole word of the dialog's text: no username character
+  // just before it (an @ is fine) or just after it. A plain search, no
+  // pattern built from the name.
+  const text = String(dialog.textContent || '').toLowerCase();
+  const nameChar = (char) => Boolean(char) && /[a-z0-9._]/.test(char);
+  for (let at = text.indexOf(username); at >= 0; at = text.indexOf(username, at + 1)) {
+    if (!nameChar(text[at - 1]) && !nameChar(text[at + username.length])) return true;
+  }
+  return false;
 }
 
 // The Unfollow control of the one new dialog that names `username`.
