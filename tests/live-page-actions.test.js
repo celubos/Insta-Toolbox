@@ -229,6 +229,23 @@ test('follow clicks Follow once and is confirmed by Following or Requested', asy
     { ok: true, state: 'following', posts: ['AAAAA1', 'BBBBB2', 'CCCCC3'] });
   assert.equal(chevron.control.textContent.toLowerCase(), 'followingdown chevron icon', 'the page really reads like this');
 
+  // Live 2026-12-01: right after a follow Instagram opens "Suggested for
+  // you" inside the header, with a Follow button per suggestion.
+  const suggestions = profilePage();
+  suggestions.control.onClick = (node) => {
+    node.textContent = 'Following';
+    for (let index = 0; index < 10; index += 1) suggestions.header.append(t('button', 'Follow'));
+  };
+  assert.deepEqual(await pageActions.followAction(suggestions.ctx, { username: 'new_person' }),
+    { ok: true, state: 'following', posts: ['AAAAA1', 'BBBBB2', 'CCCCC3'] });
+  // The same, when Instagram swaps the button for a new one.
+  const replaced = profilePage();
+  replaced.control.onClick = (node) => {
+    node.remove();
+    replaced.header.append(t('button', 'Following'), ...Array.from({ length: 10 }, () => t('button', 'Follow')));
+  };
+  assert.equal((await pageActions.followAction(replaced.ctx, { username: 'new_person' })).ok, true);
+
   const flipsBack = profilePage();
   let reads = 0;
   flipsBack.control.onClick = (node) => { node.textContent = 'Following'; };

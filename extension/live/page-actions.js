@@ -243,6 +243,22 @@ function relationship(ctx, username) {
   return { header, control: controls[0].node, state: controls[0].kind, count: 1 };
 }
 
+// The profile's own relationship after a click. Right after a follow,
+// Instagram opens "Suggested for you" inside the header, with a Follow
+// button per suggestion (seen live 2026-12-01: ten of them), so "exactly one
+// relationship button" no longer holds. The clicked button is read first;
+// if Instagram replaced it, exactly one header button in `kinds` counts.
+function stateAfter(ctx, username, clicked, kinds) {
+  if (clicked && clicked.isConnected !== false && isShown(ctx, clicked)) {
+    const kind = kindOf(ctx, controlNames(clicked), ['follow', 'following', 'requested']);
+    if (kind) return kind;
+  }
+  const header = profileHeader(ctx, username);
+  if (!header) return '';
+  const matches = findControls(ctx, header, kinds);
+  return matches.length === 1 ? matches[0].kind : '';
+}
+
 // Shortcodes of the first visible posts in this profile's grid.
 function postShortcodes(ctx, username, limit) {
   const codes = [];
@@ -322,15 +338,16 @@ async function followAction(ctx, args) {
   if (before.state !== 'follow') return { ok: false, kind: 'failed', reason: 'The Follow button was not found exactly once.' };
   before.control.click();
   const settled = (state) => state === 'following' || state === 'requested';
+  const current = () => stateAfter(ctx, username, before.control, ['following', 'requested']);
   const after = await waitFor(ctx, () => {
     const seen = pageProblem(ctx);
     if (seen) return seen;
-    const now = relationship(ctx, username);
-    return settled(now.state) ? { state: now.state } : null;
+    const now = current();
+    return settled(now) ? { state: now } : null;
   }, 6_000);
   if (!after) return { ok: false, kind: 'failed', reason: 'Instagram did not confirm the follow.' };
   if (after.kind) return { ok: false, kind: after.kind, reason: after.reason };
-  const later = await stuck(ctx, () => settled(relationship(ctx, username).state));
+  const later = await stuck(ctx, () => settled(current()));
   if (later) return { ok: false, kind: later.kind, reason: later.reason };
   return { ok: true, state: after.state, posts: postShortcodes(ctx, username, 6) };
 }
@@ -357,14 +374,15 @@ async function unfollowAction(ctx, args) {
     return { ok: false, kind: 'failed', reason: 'unfollow-confirmation-not-exact: the confirmation changed before the click.' };
   }
   ready.control.click();
+  const unfollowed = () => stateAfter(ctx, username, before.control, ['follow']) === 'follow';
   const after = await waitFor(ctx, () => {
     const seen = pageProblem(ctx);
     if (seen) return seen;
-    return relationship(ctx, username).state === 'follow' ? { state: 'follow' } : null;
+    return unfollowed() ? { state: 'follow' } : null;
   }, 6_000);
   if (!after) return { ok: false, kind: 'failed', reason: 'Instagram did not confirm the unfollow.' };
   if (after.kind) return { ok: false, kind: after.kind, reason: after.reason };
-  const later = await stuck(ctx, () => relationship(ctx, username).state === 'follow');
+  const later = await stuck(ctx, unfollowed);
   if (later) return { ok: false, kind: later.kind, reason: later.reason };
   return { ok: true, state: 'follow', posts: [] };
 }
@@ -391,7 +409,7 @@ async function likeAction(ctx, args) {
 
 export const PAGE_FUNCTIONS = Object.freeze([
   normalizeLabel, cleanName, pathUsername, hrefPath, isShown, textWithoutIcons, controlNames, kindOf, findControls, pageProblem,
-  profileHeader, relationship, postShortcodes, onPost, postLikeControl, dialogNamesUsername, unfollowConfirmation,
+  profileHeader, relationship, stateAfter, postShortcodes, onPost, postLikeControl, dialogNamesUsername, unfollowConfirmation,
   waitFor, stuck, followAction, unfollowAction, likeAction,
 ]);
 
