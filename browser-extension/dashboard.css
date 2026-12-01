@@ -859,3 +859,139 @@ main:focus { outline: none; }
 .update-actions { margin-top: var(--space-2); }
 .mono { font-family: var(--mono); font-size: 0.92em; }
 @media (max-width: 1072px) { .update { margin-left: var(--gutter); margin-right: var(--gutter); } }
+
+/* --- Live Like Me (desktop app) --- */
+
+.live-intro { max-width: 760px; margin-bottom: var(--space-4); }
+
+.live-run {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 760px;
+  margin-bottom: var(--space-4);
+}
+.live-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.live-status {
+  display: flex;
+  flex: 1 1 280px;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-weight: 600;
+}
+.live-status[data-state="running"] .status-dot { background: var(--success); }
+.live-status[data-state="paused"] .status-dot { background: var(--warning); }
+.live-status[data-state="needs-you"] .status-dot { background: var(--danger); }
+.live-actions { flex: none; }
+.live-countdown { font-variant-numeric: tabular-nums; }
+
+.live-problems {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: 14px;
+  list-style: none;
+}
+.live-problems li + li { margin-top: var(--space-1); }
+
+.live-meters {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 520px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  font-size: 14px;
+}
+.meter-label { color: var(--text-muted); }
+.meter-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter-track {
+  grid-column: 1 / -1;
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width var(--base) var(--ease);
+}
+.meter.is-full .meter-fill { background: var(--warning); }
+
+.live-run-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.live-run-foot .field { margin: 0; }
+.live-run-foot .field-check > .hint { max-width: 460px; }
+
+.live-settings > .muted { padding: 0 var(--space-1); }
+.live-settings .note { margin-top: var(--space-3); }
+.live-settings .stack:empty { display: none; }
+.live-block-problem { margin: var(--space-2) 0 var(--space-3); }
+.field-group.is-disabled > legend { color: var(--text-muted); }
+.field-group.is-disabled .check-row { cursor: not-allowed; color: var(--text-muted); }
+
+.live-range { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.live-range > .field { margin-bottom: 0; }
+
+.tag-add { display: flex; gap: var(--space-2); max-width: 420px; }
+.tag-add .input { flex: 1; min-width: 0; }
+.tags { margin: var(--space-2) 0 0; padding: 0; list-style: none; max-width: 560px; }
+.tag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--line);
+}
+.tag-who { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; }
+.tag-who .profile { margin-left: calc(var(--space-2) * -1); }
+.tags-empty { padding: var(--space-2) 0; }
+
+.live-log-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-3);
+}
+.live-log-tools > .field { flex: 1 1 240px; margin: 0; }
+.live-log-tools .input { max-width: none; }
+.live-log .log-row.is-dry .log-outcome { color: var(--text-muted); }
+.live-log > .empty { margin-top: var(--space-3); }
+
+@media (max-width: 640px) {
+  .live-actions { width: 100%; }
+  .live-actions .btn { flex: 1; }
+  .live-run-foot > .btn { width: 100%; }
+}
+
+@media (forced-colors: active) {
+  .meter-track { border: 1px solid CanvasText; }
+  .meter-fill, .live-status .status-dot { background: Highlight; }
+}

@@ -6,7 +6,8 @@
 // The same page is the Insta Toolbox desktop app's Watch window. There a
 // preload provides `instaToolboxDesktop` (kind 'desktop'), shaped like the
 // parts of chrome.runtime and chrome.storage this page uses, and the app's
-// main process answers the same commands.
+// main process answers the same commands. The app also has the Live Like Me
+// section, whose live* commands only the app answers.
 
 import * as M from './dashboard-model.js';
 
@@ -33,6 +34,8 @@ const state = {
   wizard: { step: 0, draft: null, ctx: null },
   settingsCtx: null,
   signatures: {},
+  live: null,
+  liveCtx: null,
 };
 
 // --- DOM helpers ---
@@ -135,7 +138,7 @@ let refreshTimer = 0;
 
 async function refresh() {
   const seq = ++refreshSeq;
-  const answer = await send('snapshot');
+  const [answer] = await Promise.all([send('snapshot'), refreshLive()]);
   if (seq !== refreshSeq) return;
   if (!answer.ok || !answer.value?.meta) {
     setStatus(answer.error || M.TEXT.notConnected, 'needs-you');
@@ -578,6 +581,8 @@ function go(section) {
 }
 
 for (const section of M.SECTIONS) tabs[section].addEventListener('click', () => go(section));
+// Live Like Me runs in the desktop app only.
+tabs.live.hidden = HOST !== 'desktop';
 
 byId('tabs').addEventListener('keydown', (event) => {
   const visible = M.SECTIONS.map((section) => tabs[section]).filter((tab) => !tab.hidden);
@@ -999,6 +1004,383 @@ function renderSettings() {
   settingsLimit.update();
 }
 
+// --- Live Like Me (desktop app only) ---
+//
+// The app's main process runs the routine (desktop/live-like-me.mjs); this
+// section shows it and sends its commands, named live*, which only the app
+// answers. Problems from the planner block Start and show next to the
+// controls they are about.
+
+const LIVE_TICK_MS = 1_000;
+const liveEls = {
+  intro: byId('live-intro'),
+  status: byId('live-status'),
+  statusText: byId('live-status-text'),
+  primary: byId('live-primary'),
+  secondary: byId('live-secondary'),
+  countdown: byId('live-countdown'),
+  problems: byId('live-problems'),
+  meters: byId('live-meters'),
+  summary: byId('live-summary'),
+  dryRun: byId('live-dry-run'),
+  window: byId('live-window'),
+  body: byId('live-body'),
+};
+const LIVE_DONE = Object.freeze({
+  Start: 'Live Like Me started.',
+  Resume: 'Live Like Me resumed.',
+  Stop: 'Live Like Me stopped. The log stays.',
+});
+
+function liveCommand(name, args) {
+  return send(`live${name}`, args);
+}
+
+async function refreshLive() {
+  if (HOST !== 'desktop') return;
+  const answer = await liveCommand('Snapshot');
+  state.live = answer.ok && answer.value ? answer.value : { available: false };
+}
+
+function liveGet(path) {
+  return M.getPath(state.live?.settings || {}, path);
+}
+
+async function liveSet(path, value, message = 'Saved.') {
+  const live = state.live;
+  if (!live?.settings) return false;
+  const patch = M.liveSettingPatch(path, value);
+  if (!patch) {
+    announce(M.liveSettingError(path));
+    state.liveCtx?.sync();
+    return false;
+  }
+  state.live = { ...live, settings: M.mergeLiveSettings(live.settings, patch) };
+  renderLive();
+  const answer = await liveCommand('UpdateSettings', { patch });
+  if (answer.ok && answer.value?.available) state.live = answer.value;
+  announce(answer.ok ? message : answer.error);
+  renderLive();
+  return answer.ok;
+}
+
+async function liveRun(command, button) {
+  button.disabled = true;
+  const dry = state.live?.settings?.dryRun === true;
+  const answer = await liveCommand(command);
+  if (answer.ok && answer.value?.available) state.live = answer.value;
+  const done = command === 'Start' && dry ? 'Dry run started. Nothing is clicked.' : LIVE_DONE[command];
+  announce(answer.ok ? done : answer.error);
+  renderLive();
+}
+
+liveEls.primary.addEventListener('click', () => {
+  void liveRun(M.liveControls(state.live).primary.command, liveEls.primary);
+});
+liveEls.secondary.addEventListener('click', () => {
+  const secondary = M.liveControls(state.live).secondary;
+  if (secondary) void liveRun(secondary.command, liveEls.secondary);
+});
+liveEls.window.addEventListener('click', async () => {
+  const answer = await liveCommand('ShowWindow');
+  if (!answer.ok) announce(answer.error);
+});
+
+function liveNumber(ctx, path, label, { min, max, step = 1, hint = '' } = {}) {
+  const id = uid('live');
+  const input = el('input', {
+    class: 'input input-number', type: 'number', id, min, max, step,
+    inputmode: step < 1 ? 'decimal' : 'numeric', 'aria-describedby': `${id}-hint`,
+  });
+  input.addEventListener('change', () => { ctx.set(path, input.value); });
+  ctx.controls.push({ path, input, kind: 'value' });
+  const labelNode = el('label', { class: 'field-label', for: id }, label);
+  const hintNode = el('span', { class: 'hint', id: `${id}-hint` }, hint);
+  return { root: el('div', { class: 'field' }, labelNode, input, hintNode), input, label: labelNode, hint: hintNode };
+}
+
+// Problems from the planner that belong to one block, shown in it.
+function liveProblemNode(ctx, block) {
+  const node = el('p', { class: 'error-text small live-block-problem', hidden: true });
+  ctx.effects.push(() => {
+    const problems = M.liveProblems(state.live, block);
+    node.textContent = problems.join(' ');
+    node.hidden = problems.length === 0;
+  });
+  return node;
+}
+
+// A list of usernames with add and remove (Sources, Don't unfollow).
+function liveTagField(path, { label, hint, listLabel, empty, rows }) {
+  const id = uid('tags');
+  const input = el('input', {
+    class: 'input', id, autocomplete: 'off', spellcheck: 'false', placeholder: 'username', 'aria-describedby': `${id}-hint`,
+  });
+  const add = el('button', { type: 'button', class: 'btn' }, 'Add');
+  const error = el('p', { class: 'error-text small', hidden: true });
+  const list = el('ul', { class: 'tags', 'aria-label': listLabel });
+  async function submit() {
+    const { names, invalid } = M.parseUsernames(input.value);
+    error.textContent = invalid.length ? `Not a username: ${invalid.join(', ')}` : '';
+    error.hidden = invalid.length === 0;
+    if (!names.length) {
+      if (invalid.length) announce(error.textContent);
+      return;
+    }
+    const current = liveGet(path) || [];
+    const fresh = names.filter((name) => !current.includes(name));
+    if (!fresh.length) {
+      announce(names.length === 1 ? `@${names[0]} is already on the list.` : 'They are already on the list.');
+      input.value = invalid.join(' ');
+      return;
+    }
+    add.disabled = true;
+    const saved = await liveSet(path, [...current, ...fresh], `Added ${fresh.map((name) => `@${name}`).join(', ')}.`);
+    add.disabled = false;
+    if (saved) input.value = invalid.join(' ');
+    input.focus();
+  }
+  async function remove(name) {
+    await liveSet(path, (liveGet(path) || []).filter((entry) => entry !== name), `Removed @${name}.`);
+    input.focus();
+  }
+  add.addEventListener('click', () => { void submit(); });
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void submit();
+  });
+  const draw = () => {
+    const items = rows();
+    if (!changed(`live-tags:${path}`, items)) return;
+    rebuild(list, items.length ? items.map((item) => el('li', { class: 'tag' },
+      el('div', { class: 'tag-who' },
+        profileLink(item.username, `${path}:link:${item.username}`),
+        item.note ? el('span', { class: 'muted small' }, item.note) : null),
+      el('button', {
+        type: 'button', class: 'btn btn-quiet btn-small', 'aria-label': `Remove @${item.username}`,
+        dataset: { key: `${path}:remove:${item.username}` }, onclick: () => { void remove(item.username); },
+      }, 'Remove'))) : [el('li', { class: 'tags-empty muted small' }, empty)]);
+  };
+  const root = el('div', { class: 'field' },
+    el('label', { class: 'field-label', for: id }, label),
+    el('div', { class: 'tag-add' }, input, add),
+    el('span', { class: 'hint', id: `${id}-hint` }, hint),
+    error,
+    list);
+  return { root, draw };
+}
+
+function liveActivities(ctx) {
+  const likes = selectField(ctx, 'likesPerUser', 'Likes per person',
+    M.LIVE_LIKES_PER_USER.map((value) => ({ value, label: value === 0 ? 'None' : M.plural(value, 'recent post') })),
+    'Recent posts of each person it follows, liked soon after the follow. 2 to start.');
+  const days = liveNumber(ctx, 'unfollow.afterDays', 'Days to wait before unfollowing', { min: 1, max: 90, hint: 'From 1 to 90; 5 to start.' });
+  const wait = ctx.when(days.root, () => ctx.get('unfollow.enabled') === true);
+  wait.classList.add('nested');
+  const notes = el('div', { class: 'stack' });
+  ctx.effects.push(() => {
+    const items = state.live?.notes || [];
+    if (changed('live-notes', items)) rebuild(notes, items.map((text) => el('p', { class: 'note note-warn' }, text)));
+    notes.hidden = items.length === 0;
+  });
+  const engage = el('fieldset', { class: 'field-group is-disabled' },
+    el('legend', {}, 'Engage ', el('span', { class: 'chip' }, 'Coming soon')),
+    ...['Like posts in your home feed', 'View stories'].map((text) => {
+      const id = uid('live');
+      return el('div', { class: 'field field-check' },
+        el('label', { class: 'check-row', for: id }, el('input', { type: 'checkbox', id, disabled: true }), el('span', { class: 'check-label' }, text)));
+    }),
+    el('span', { class: 'hint' }, M.LIVE_TEXT.engageSoon));
+  return [
+    checkField(ctx, 'follow', 'Follow people who follow your sources'),
+    likes,
+    checkField(ctx, 'unfollow.enabled', 'Unfollow people who did not follow back', M.LIVE_TEXT.unfollowHint),
+    wait,
+    notes,
+    engage,
+  ];
+}
+
+function liveFilters(ctx) {
+  const pairs = M.LIVE_FILTER_PAIRS.map((pair) => {
+    const from = liveNumber(ctx, `filters.${pair.min}`, 'From', { min: 0, step: pair.step });
+    const to = liveNumber(ctx, `filters.${pair.max}`, 'To', { min: 0, step: pair.step });
+    ctx.effects.push(() => {
+      const defaults = state.live?.defaults?.filters || {};
+      from.hint.textContent = `Default ${defaults[pair.min] ?? ''}`;
+      to.hint.textContent = `Default ${defaults[pair.max] ?? ''}`;
+    });
+    return el('fieldset', { class: 'field-group' }, el('legend', {}, pair.label), el('div', { class: 'live-range' }, from.root, to.root));
+  });
+  return [
+    checkField(ctx, 'filters.skipPrivate', 'Skip private accounts'),
+    ...pairs,
+    liveProblemNode(ctx, 'filters'),
+    el('p', { class: 'note' }, M.LIVE_TEXT.filtersAlways),
+  ];
+}
+
+function liveLimits(ctx) {
+  const fields = M.LIVE_LIMIT_FIELDS.map((field) => {
+    const number = liveNumber(ctx, `limits.${field.key}`, field.label, { min: field.min, max: field.max });
+    const chip = el('span', { class: 'chip' }, 'Default');
+    const warn = el('span', { class: 'hint warn-text', id: `${number.input.id}-warn`, hidden: true });
+    number.label.append(' ', chip);
+    number.root.append(warn);
+    number.input.setAttribute('aria-describedby', `${number.input.id}-hint ${number.input.id}-warn`);
+    ctx.effects.push(() => {
+      const info = M.liveLimitInfo(state.live, field.key);
+      chip.hidden = !info.isDefault;
+      number.hint.textContent = info.hint;
+      warn.textContent = info.warning;
+      warn.hidden = !info.warning;
+    });
+    return number.root;
+  });
+  return [...fields, liveProblemNode(ctx, 'limits'),
+    el('p', { class: 'hint' }, 'Follows and unfollows count together. The hourly limit must allow the daily one: 16 hours at the hourly limit has to reach it.')];
+}
+
+function liveActiveHours(ctx) {
+  const start = selectField(ctx, 'activeHours.start', 'From', M.LIVE_START_HOURS.map((value) => ({ value, label: M.hourLabel(value) })));
+  const end = selectField(ctx, 'activeHours.end', 'Until', M.LIVE_END_HOURS.map((value) => ({ value, label: M.liveHourLabel(value) })));
+  return [el('div', { class: 'live-range' }, start, end), liveProblemNode(ctx, 'activeHours'),
+    el('p', { class: 'hint' }, M.LIVE_TEXT.activeHoursHint)];
+}
+
+function liveLog() {
+  const id = uid('live-log');
+  const search = el('input', { type: 'search', class: 'input', id, autocomplete: 'off', spellcheck: 'false' });
+  const exportButton = el('button', { type: 'button', class: 'btn' }, 'Export log');
+  const count = el('p', { class: 'muted small', hidden: true });
+  const list = el('ul', { class: 'log-list live-log' });
+  let query = '';
+  search.addEventListener('input', () => { query = search.value; draw(); });
+  exportButton.addEventListener('click', async () => {
+    exportButton.disabled = true;
+    const answer = await liveCommand('ExportLog');
+    exportButton.disabled = false;
+    if (!answer.ok) { announce(answer.error); return; }
+    download(answer.value, M.liveLogFileName());
+    announce(words().logSaved);
+  });
+  function draw() {
+    const live = state.live || {};
+    const rows = M.liveLogRows(live.log, query);
+    const total = Number(live.logTotal) || 0;
+    const shown = (live.log || []).length;
+    count.hidden = total <= shown;
+    count.textContent = `Showing the newest ${shown} of ${total} entries. Export the log for all of them.`;
+    if (!changed('live-log', [query, M.dayKey(Date.now()), rows.length, rows[0]?.key, rows[0]?.text])) return;
+    if (!rows.length) {
+      rebuild(list, [el('li', { class: 'empty' }, query.trim() ? M.LIVE_TEXT.logNoMatch : M.LIVE_TEXT.logEmpty)]);
+      return;
+    }
+    rebuild(list, rows.map((row) => el('li', { class: `log-row log-job${row.failed ? ' is-failed' : ''}${row.dryRun ? ' is-dry' : ''}` },
+      el('time', { class: 'log-time', datetime: isoTime(row.at) }, M.formatWhen(row.at)),
+      el('span', { class: 'log-name' }, row.text),
+      el('span', { class: 'log-outcome' }, row.outcome))));
+  }
+  const root = [
+    el('div', { class: 'live-log-tools' },
+      el('div', { class: 'field' }, el('label', { class: 'field-label', for: id }, 'Search the log'), search),
+      exportButton),
+    count,
+    list,
+  ];
+  return { root, draw };
+}
+
+function buildLive() {
+  const ctx = createCtx({ get: liveGet, set: liveSet });
+  state.liveCtx = ctx;
+  liveEls.intro.textContent = M.LIVE_TEXT.intro;
+  const dry = checkField(ctx, 'dryRun', 'Dry run', M.LIVE_TEXT.dryRunHint);
+  dry.querySelector('input')?.setAttribute('role', 'switch');
+  liveEls.dryRun.replaceChildren(dry);
+
+  const sources = liveTagField('sources', {
+    label: 'Add a source account',
+    hint: M.LIVE_TEXT.sourcesHint,
+    listLabel: 'Sources',
+    empty: 'No sources yet.',
+    rows: () => M.liveSourceRows(state.live),
+  });
+  const sourcesNote = el('p', { class: 'note note-warn', hidden: true });
+  ctx.effects.push(() => {
+    const warning = M.liveWarning(state.live, 'sources');
+    sourcesNote.textContent = warning;
+    sourcesNote.hidden = !warning;
+  });
+  const keep = liveTagField('dontUnfollow', {
+    label: 'Add an account',
+    hint: M.LIVE_TEXT.dontUnfollowHint,
+    listLabel: 'Don\'t unfollow',
+    empty: 'Nobody on this list yet.',
+    rows: () => (state.live?.settings?.dontUnfollow || []).map((username) => ({ username, note: '' })),
+  });
+  const log = liveLog();
+  ctx.effects.push(sources.draw, keep.draw, log.draw);
+
+  liveEls.body.replaceChildren(
+    settingsBlock('Sources', sources.root, sourcesNote, liveProblemNode(ctx, 'sources')),
+    settingsBlock('Activities', liveActivities(ctx)),
+    settingsBlock('Who it follows', liveFilters(ctx)),
+    settingsBlock('Limits', liveLimits(ctx)),
+    settingsBlock('Active hours', liveActiveHours(ctx)),
+    settingsBlock('Don\'t unfollow', keep.root),
+    settingsBlock('Log', log.root),
+    el('p', { class: 'muted small' }, M.LIVE_TEXT.safety),
+  );
+}
+
+function updateLiveCountdown() {
+  const text = M.liveCountdown(state.live?.next, Date.now());
+  if (liveEls.countdown.textContent !== text) liveEls.countdown.textContent = text;
+  liveEls.countdown.hidden = !text;
+}
+
+function renderLive() {
+  if (HOST !== 'desktop') return;
+  if (!state.liveCtx) buildLive();
+  const live = state.live;
+  const controls = M.liveControls(live);
+  liveEls.primary.textContent = controls.primary.label;
+  liveEls.primary.disabled = controls.primary.disabled;
+  liveEls.secondary.hidden = !controls.secondary;
+  if (controls.secondary) {
+    liveEls.secondary.textContent = controls.secondary.label;
+    liveEls.secondary.disabled = controls.secondary.disabled;
+  }
+  liveEls.status.dataset.state = M.liveStatusState(live);
+  const line = M.liveStatusLine(live);
+  if (liveEls.statusText.textContent !== line) liveEls.statusText.textContent = line;
+  const problems = [...M.liveProblems(live), M.liveBlockedText(live)].filter(Boolean);
+  if (changed('live-problems', problems)) rebuild(liveEls.problems, problems.map((text) => el('li', {}, text)));
+  liveEls.problems.hidden = problems.length === 0;
+  const meters = M.liveMeters(live);
+  if (changed('live-meters', meters)) {
+    rebuild(liveEls.meters, meters.map((meter) => {
+      const fill = el('span', { class: 'meter-fill' });
+      fill.style.width = `${Math.round(meter.ratio * 100)}%`;
+      return el('li', { class: `meter${meter.full ? ' is-full' : ''}` },
+        el('span', { class: 'meter-label' }, meter.label),
+        el('span', { class: 'meter-count' }, meter.text),
+        el('span', { class: 'meter-track', 'aria-hidden': 'true' }, fill));
+    }));
+  }
+  liveEls.summary.textContent = live?.available ? M.liveSummaryText(live) : '';
+  liveEls.window.disabled = !live?.available;
+  liveEls.body.hidden = !live?.available;
+  updateLiveCountdown();
+  state.liveCtx.sync();
+}
+
+setInterval(() => {
+  if (state.section === 'live' && !document.hidden) updateLiveCountdown();
+}, LIVE_TICK_MS);
+
 // --- Setup wizard ---
 
 const wizard = {
@@ -1220,7 +1602,7 @@ function render({ fromHash = false } = {}) {
   const snap = state.snapshot;
   if (!snap) return;
   renderHeader(snap);
-  const section = M.sectionFromHash(location.hash, snap.meta.setupDone);
+  const section = M.sectionFromHash(location.hash, snap.meta.setupDone, HOST);
   const entered = section !== state.section;
   state.section = section;
   showSection(section, snap);
@@ -1229,6 +1611,7 @@ function render({ fromHash = false } = {}) {
   else if (section === 'people') renderPeople(snap);
   else if (section === 'kept') renderKept(snap);
   else if (section === 'log') renderLog(snap);
+  else if (section === 'live') renderLive();
   else if (section === 'settings') renderSettings();
   if (entered && fromHash && !document.activeElement?.matches?.('[role="tab"]')) focusSectionHeading(section);
 }

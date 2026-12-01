@@ -4,6 +4,8 @@
 // - the Instagram window you sign in with;
 // - the tray (the app keeps running there once setup is done), the app menu
 //   and Start with Windows (open at login, started hidden in the tray);
+// - Live Like Me (live-like-me.mjs), which reads through Watch's client and
+//   clicks in the Instagram window (live-executor.mjs);
 // - in-app updates from GitHub releases (packaged app only);
 // - the older Watch history window and the Chrome mirror registration, kept
 //   for the extension but no longer in any menu.
@@ -125,6 +127,7 @@ export async function installWatchDesktop({
   let changeTimer = null;
   let service = null;
   let dashboard = null;
+  let live = null;
   let media = null;
   let updater = null;
   let setupDone = false;
@@ -138,6 +141,7 @@ export async function installWatchDesktop({
 
   app.on('before-quit', () => {
     quitting = true;
+    live?.dispose();
     service?.stop();
   });
 
@@ -171,6 +175,22 @@ export async function installWatchDesktop({
     window.focus();
   }
 
+  function newInstagramWindow(url, showOnReady) {
+    ensureInstagramSession();
+    const window = createInstagramWindow({
+      BrowserWindow,
+      shell,
+      iconPath,
+      url,
+      hideOnClose: () => Boolean(service) && !quitting,
+      showOnReady,
+    });
+    instagramWindow = window;
+    window.on('session-end', () => { quitting = true; });
+    window.on('closed', () => { if (instagramWindow === window) instagramWindow = null; });
+    return window;
+  }
+
   function openInstagramWindow(url) {
     ensureInstagramSession();
     if (instagramWindow && !instagramWindow.isDestroyed()) {
@@ -178,16 +198,13 @@ export async function installWatchDesktop({
       reveal(instagramWindow);
       return instagramWindow;
     }
-    instagramWindow = createInstagramWindow({
-      BrowserWindow,
-      shell,
-      iconPath,
-      url,
-      hideOnClose: () => Boolean(service) && !quitting,
-    });
-    instagramWindow.on('session-end', () => { quitting = true; });
-    instagramWindow.on('closed', () => { instagramWindow = null; });
-    return instagramWindow;
+    return newInstagramWindow(url, true);
+  }
+
+  // Live Like Me works in the Instagram window, which may stay hidden.
+  function instagramWindowForLive({ create = true } = {}) {
+    if (instagramWindow && !instagramWindow.isDestroyed()) return instagramWindow;
+    return create ? newInstagramWindow(undefined, false) : null;
   }
 
   // --- Change notices (the Watch window and the history window) ---
@@ -358,7 +375,10 @@ export async function installWatchDesktop({
         paused: current.watchPaused,
         onChange: (docs) => {
           announceChange();
-          if (docs.includes('meta')) void refreshSetupDone();
+          if (docs.includes('meta')) {
+            void refreshSetupDone();
+            void live?.refreshAccount().catch(logError);
+          }
           if (docs.includes('tick') || docs.includes('paused') || docs.includes('meta')) void refreshTrayStatus();
         },
         onPausedChange: (value) => {
@@ -375,6 +395,7 @@ export async function installWatchDesktop({
         fetchImpl: (url, init) => ses.fetch(url, init),
         nativeImage,
       });
+      live = await createLive(created);
       dashboard = createDashboardCommands({
         service: created,
         platform,
@@ -384,6 +405,7 @@ export async function installWatchDesktop({
         beep: () => shell.beep(),
         updater,
         media,
+        live,
       });
       service = created;
       await refreshSetupDone();
@@ -396,6 +418,7 @@ export async function installWatchDesktop({
       pendingQueries.clear();
       created.start();
       createTray();
+      await live?.init().catch((error) => log(`Live Like Me could not load: ${error?.message || error}`));
       return created;
     })();
     try {
@@ -405,7 +428,36 @@ export async function installWatchDesktop({
     }
   }
 
+  // Live Like Me loads on demand, so a failure there never stops Watch.
+  async function createLive(created) {
+    try {
+      const [{ createLiveLikeMe }, { createLiveExecutor, accountCheckFor }] = await Promise.all([
+        import('./live-like-me.mjs'),
+        import('./live-executor.mjs'),
+      ]);
+      return createLiveLikeMe({
+        kv: createJsonKv({ dir: path.join(watchDataDir, 'live'), fs }),
+        store: created.store,
+        client: created.client,
+        executor: createLiveExecutor({
+          getWindow: instagramWindowForLive,
+          showWindow: () => openInstagramWindow(),
+          checkAccount: accountCheckFor({ client: created.client, store: created.store }),
+        }),
+        Notification,
+        onChange: () => announceChange(),
+        onNotificationClick: () => openWatchWindow(),
+        log,
+      });
+    } catch (error) {
+      log(`Live Like Me could not start: ${error?.message || error}`);
+      return null;
+    }
+  }
+
   function stopWatch() {
+    live?.dispose();
+    live = null;
     service?.stop();
     service = null;
     dashboard = null;

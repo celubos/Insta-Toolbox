@@ -4,7 +4,9 @@
 
 const MINUTE = 60_000;
 
-export const SECTIONS = Object.freeze(['setup', 'feed', 'people', 'kept', 'log', 'settings']);
+export const SECTIONS = Object.freeze(['setup', 'feed', 'people', 'kept', 'log', 'live', 'settings']);
+// Sections only the desktop app has.
+export const DESKTOP_SECTIONS = Object.freeze(['live']);
 
 // --- Settings vocabulary (mirrors extension/watch/scheduler.js and engine.js) ---
 
@@ -287,9 +289,9 @@ function newestFirst(items) {
 
 // --- Sections ---
 
-export function sectionFromHash(hash, setupDone) {
+export function sectionFromHash(hash, setupDone, kind = 'extension') {
   const name = String(hash || '').replace(/^#/, '').trim().toLowerCase();
-  if (SECTIONS.includes(name)) return name;
+  if (SECTIONS.includes(name) && (hostKind(kind) === 'desktop' || !DESKTOP_SECTIONS.includes(name))) return name;
   return setupDone ? 'feed' : 'setup';
 }
 
@@ -899,3 +901,314 @@ export function clearConfirmed(text) {
 }
 
 export const HOURS = Object.freeze(Array.from({ length: 24 }, (_, hour) => hour));
+
+// --- Live Like Me (desktop app only) ---
+//
+// The app's main process sends `live` (the liveSnapshot command): settings,
+// problems and warnings from the planner, status words, counters, summary
+// and the newest log entries. These helpers turn it into what the section
+// shows; the page never imports the planner, so the extension keeps working.
+
+export const LIVE_TEXT = Object.freeze({
+  intro: 'Follows people who follow accounts you choose, likes a few of their recent posts, and later unfollows the ones who did not follow back. It works at a human pace, within your limits, in the app\'s Instagram window.',
+  safety: 'It never types your password and never unfollows anyone you followed yourself. A block from Instagram stops it for a day; a sign-in check pauses it until you choose Resume.',
+  dryRunHint: 'Plans and logs every step without clicking anything, with short waits, so you can check who it would follow first.',
+  sourcesHint: 'Accounts whose followers fit your audience. Live Like Me follows some of their followers, a few from one source, then the next.',
+  dontUnfollowHint: 'Live Like Me never unfollows these accounts, and never follows them either.',
+  engageSoon: 'Feed likes and story views are not in this version.',
+  filtersAlways: 'Always skipped: anyone Live Like Me followed or unfollowed before, anyone you already follow, and anyone on your Don\'t unfollow list.',
+  activeHoursHint: 'Actions are spread across this window, starting at a slightly different minute each day.',
+  unfollowHint: 'Only people Live Like Me followed, who have not followed you back. Never anyone you followed yourself.',
+  logEmpty: 'Nothing logged yet. Every follow, like, unfollow, rest and stop is listed here.',
+  logNoMatch: 'Nothing in the log matches your search.',
+  notAvailable: 'Live Like Me is not running in this app. Restart Insta Toolbox.',
+});
+
+export const LIVE_LIMIT_FIELDS = Object.freeze([
+  Object.freeze({ key: 'actionsPerHour', label: 'Follows and unfollows per hour', min: 1, max: 100 }),
+  Object.freeze({ key: 'actionsPerDay', label: 'Follows and unfollows per 24 hours', min: 1, max: 1_000 }),
+  Object.freeze({ key: 'likesPerDay', label: 'Likes per 24 hours', min: 0, max: 1_000 }),
+]);
+
+export const LIVE_FILTER_PAIRS = Object.freeze([
+  Object.freeze({ label: 'Followers', min: 'followersMin', max: 'followersMax', step: 1 }),
+  Object.freeze({ label: 'Following', min: 'followingMin', max: 'followingMax', step: 1 }),
+  Object.freeze({ label: 'Followers ÷ following', min: 'ratioMin', max: 'ratioMax', step: 0.1 }),
+]);
+
+export const LIVE_LIKES_PER_USER = Object.freeze([0, 1, 2, 3]);
+export const LIVE_START_HOURS = Object.freeze(Array.from({ length: 24 }, (_, hour) => hour));
+export const LIVE_END_HOURS = Object.freeze(Array.from({ length: 24 }, (_, hour) => hour + 1));
+
+// Every setting the section can change, with its type and range.
+const LIVE_PATHS = Object.freeze({
+  follow: { type: 'bool' },
+  dryRun: { type: 'bool' },
+  likesPerUser: { type: 'int', min: 0, max: 3 },
+  'unfollow.enabled': { type: 'bool' },
+  'unfollow.afterDays': { type: 'int', min: 1, max: 90 },
+  'filters.skipPrivate': { type: 'bool' },
+  'filters.followersMin': { type: 'int', min: 0, max: 1_000_000_000 },
+  'filters.followersMax': { type: 'int', min: 0, max: 1_000_000_000 },
+  'filters.followingMin': { type: 'int', min: 0, max: 1_000_000_000 },
+  'filters.followingMax': { type: 'int', min: 0, max: 1_000_000_000 },
+  'filters.ratioMin': { type: 'number', min: 0, max: 1_000 },
+  'filters.ratioMax': { type: 'number', min: 0, max: 1_000 },
+  'limits.actionsPerHour': { type: 'int', min: 1, max: 100 },
+  'limits.actionsPerDay': { type: 'int', min: 1, max: 1_000 },
+  'limits.likesPerDay': { type: 'int', min: 0, max: 1_000 },
+  'activeHours.start': { type: 'int', min: 0, max: 23 },
+  'activeHours.end': { type: 'int', min: 1, max: 24 },
+  sources: { type: 'names', max: 50 },
+  dontUnfollow: { type: 'names', max: 2_000 },
+});
+
+export function cleanLiveName(value) {
+  const name = String(value ?? '').trim().replace(/^@+/, '').toLowerCase();
+  return /^[a-z0-9._]{1,30}$/.test(name) ? name : '';
+}
+
+// Usernames typed into a tag field: "@one, two three". Bad names come back
+// separately so the page can say which were not added.
+export function parseUsernames(text) {
+  const parts = String(text ?? '').split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean);
+  const names = [];
+  const invalid = [];
+  for (const part of parts) {
+    const name = cleanLiveName(part);
+    if (!name) invalid.push(part);
+    else if (!names.includes(name)) names.push(name);
+  }
+  return { names, invalid };
+}
+
+// The patch for one Live Like Me control, or null when the value can't be saved.
+export function liveSettingPatch(path, value) {
+  const spec = LIVE_PATHS[path];
+  if (!spec) return null;
+  let clean;
+  if (spec.type === 'bool') {
+    if (!isBool(value)) return null;
+    clean = value;
+  } else if (spec.type === 'int') {
+    clean = toInt(value);
+    if (clean === null || clean < spec.min || clean > spec.max) return null;
+  } else if (spec.type === 'number') {
+    if (value === null || value === undefined || value === '' || isBool(value)) return null;
+    clean = Number(value);
+    if (!Number.isFinite(clean) || clean < spec.min || clean > spec.max) return null;
+    clean = Math.round(clean * 100) / 100;
+  } else {
+    if (!Array.isArray(value)) return null;
+    clean = [...new Set(value.map(cleanLiveName).filter(Boolean))].slice(0, spec.max);
+  }
+  return setPath({}, path, clean);
+}
+
+export function liveSettingError(path) {
+  const spec = LIVE_PATHS[path];
+  if (spec?.type === 'int') return `Enter a whole number from ${spec.min.toLocaleString('en-US')} to ${spec.max.toLocaleString('en-US')}.`;
+  if (spec?.type === 'number') return `Enter a number from ${spec.min} to ${spec.max.toLocaleString('en-US')}.`;
+  return 'That value can\'t be saved.';
+}
+
+// The same merge the app does, for showing a change before it is saved.
+export function mergeLiveSettings(settings, patch) {
+  const base = settings || {};
+  const next = { ...base };
+  for (const [key, value] of Object.entries(patch || {})) {
+    next[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...(base[key] || {}), ...value } : value;
+  }
+  return next;
+}
+
+export function liveStatusState(live) {
+  if (!live?.available) return 'needs-you';
+  if (live.state === 'running') return 'running';
+  if (live.state === 'paused') return 'paused';
+  return live.blockedUntil ? 'needs-you' : 'stopped';
+}
+
+// Start or Stop as the main button; Resume (main) and Stop when paused.
+export function liveControls(live) {
+  if (!live?.available) {
+    return { primary: { label: 'Start', command: 'Start', disabled: true }, secondary: null };
+  }
+  const blocked = (live.problems || []).length > 0;
+  if (live.state === 'running') return { primary: { label: 'Stop', command: 'Stop', disabled: false }, secondary: null };
+  if (live.state === 'paused') {
+    return { primary: { label: 'Resume', command: 'Resume', disabled: blocked }, secondary: { label: 'Stop', command: 'Stop', disabled: false } };
+  }
+  return {
+    primary: { label: live.settings?.dryRun ? 'Start dry run' : 'Start', command: 'Start', disabled: blocked || Boolean(live.blockedUntil) },
+    secondary: null,
+  };
+}
+
+export function liveStatusLine(live) {
+  if (!live?.available) return LIVE_TEXT.notAvailable;
+  return String(live.statusText || 'Not running.');
+}
+
+// Today's counters against their limits.
+export function liveMeters(live) {
+  const counters = live?.counters || {};
+  const rows = [
+    ['hour', 'Follows and unfollows this hour'],
+    ['day', 'Follows and unfollows today'],
+    ['likes', 'Likes today'],
+  ];
+  return rows.map(([key, label]) => {
+    const used = Number(counters[key]?.used) || 0;
+    const limit = Number(counters[key]?.limit) || 0;
+    const ratio = limit > 0 ? Math.min(1, used / limit) : (used > 0 ? 1 : 0);
+    return { key, label, used, limit, ratio, full: limit > 0 && used >= limit, text: `${used} of ${limit}` };
+  });
+}
+
+export function liveSummaryText(live) {
+  const today = live?.summary?.today || {};
+  const total = live?.summary?.total || {};
+  const part = (values) => [
+    plural(Number(values.follows) || 0, 'follow'),
+    plural(Number(values.likes) || 0, 'like'),
+    plural(Number(values.unfollows) || 0, 'unfollow'),
+  ].join(', ');
+  return `Last 24 hours: ${part(today)}. In total: ${part(total)}.`;
+}
+
+// "Next step in 42 s" while the routine runs; empty otherwise.
+export function liveCountdown(next, now = Date.now(), locale = undefined) {
+  if (!next || !Number.isFinite(next.at)) return '';
+  const ms = next.at - now;
+  if (ms <= 1_000) return 'Next step any moment now.';
+  if (ms < MINUTE) return `Next step in ${Math.ceil(ms / 1_000)} s.`;
+  if (ms < 90 * MINUTE) {
+    const minutes = Math.floor(ms / MINUTE);
+    const seconds = Math.floor((ms % MINUTE) / 1_000);
+    return `Next step in ${minutes} min${minutes < 10 && seconds ? ` ${seconds} s` : ''}.`;
+  }
+  return `Next step at ${formatTime(next.at, locale)}${dayKey(next.at) === dayKey(now) ? '' : ' tomorrow'}.`;
+}
+
+export function liveBlockedText(live, locale = undefined) {
+  if (!live?.blockedUntil) return '';
+  return `Instagram blocked actions. You can start again after ${formatTime(live.blockedUntil, locale)} tomorrow.`;
+}
+
+// The limit's default, whether it is in use, and the warning above the
+// recommended value.
+export function liveLimitInfo(live, key) {
+  const value = live?.settings?.limits?.[key];
+  const defaultValue = live?.defaults?.limits?.[key];
+  const recommended = live?.recommended?.[key];
+  const warning = (live?.warnings || []).find((entry) => entry.key === key)?.text || '';
+  const hint = [
+    Number.isFinite(defaultValue) ? `Default ${defaultValue}.` : '',
+    Number.isFinite(recommended) ? `Above ${recommended}, Instagram is more likely to block actions.` : '',
+  ].filter(Boolean).join(' ');
+  return { value, defaultValue, isDefault: value === defaultValue, recommended, warning, hint };
+}
+
+const PROBLEM_BLOCKS = Object.freeze([
+  ['limits', /hourly limit/i],
+  ['activeHours', /active hours/i],
+  ['filters', /^(followers|following|ratio):/i],
+  ['sources', /source/i],
+  ['account', /account/i],
+]);
+
+// Problems for one block of the section ('limits', 'activeHours', 'filters',
+// 'sources', 'account'); all of them without a block.
+export function liveProblems(live, block = null) {
+  const problems = Array.isArray(live?.problems) ? live.problems.map(String) : [];
+  if (!block) return problems;
+  return problems.filter((text) => PROBLEM_BLOCKS.find(([, pattern]) => pattern.test(text))?.[0] === block);
+}
+
+export function liveWarning(live, key) {
+  return (live?.warnings || []).find((entry) => entry.key === key)?.text || '';
+}
+
+const SOURCE_STATE_TEXT = Object.freeze({
+  missing: 'Not found on Instagram. Tried again tomorrow.',
+  'used-up': 'Every follower was checked. Tried again tomorrow.',
+  unreadable: 'Instagram did not serve its followers. Tried again tomorrow.',
+});
+
+export function liveSourceRows(live) {
+  const info = new Map((live?.sources || []).map((entry) => [entry.username, entry]));
+  return (live?.settings?.sources || []).map((username) => ({
+    username,
+    note: SOURCE_STATE_TEXT[info.get(username)?.state] || '',
+  }));
+}
+
+const OUTCOME_WORDS = Object.freeze({
+  done: 'Done',
+  failed: 'Did not go through',
+  blocked: 'Blocked by Instagram',
+  challenge: 'Needs you',
+  'signed-out': 'Signed out',
+  skipped: 'Skipped',
+  rest: '',
+});
+
+const ACTION_WORDS = Object.freeze({
+  follow: { done: 'Followed', dry: 'Dry run: would follow', other: 'Follow' },
+  unfollow: { done: 'Unfollowed', dry: 'Dry run: would unfollow', other: 'Unfollow' },
+  like: { done: 'Liked a post from', dry: 'Dry run: would like a post from', other: 'Like a post from' },
+});
+
+// One log entry in plain words.
+export function liveLogText(entry = {}, locale = undefined) {
+  const name = cleanLiveName(entry.username);
+  const who = name ? ` @${name}` : '';
+  const reason = String(entry.reason || '').trim();
+  const words = ACTION_WORDS[entry.kind];
+  if (words) {
+    if (entry.outcome === 'done') return `${entry.dryRun ? words.dry : words.done}${who}`;
+    // The outcome has its own column; the text says why.
+    return reason ? `${words.other}${who}: ${reason}` : `${words.other}${who}`;
+  }
+  switch (entry.kind) {
+    case 'rest': return Number.isFinite(entry.until) ? `Resting until ${formatTime(entry.until, locale)}: ${reason}` : `Resting: ${reason}`;
+    case 'break': return reason || 'Short break.';
+    case 'start': return entry.dryRun ? 'Started a dry run' : 'Started';
+    case 'resume': return 'Resumed';
+    case 'stop': return reason ? `Stopped: ${reason}` : 'Stopped';
+    case 'read': return entry.outcome === 'failed' ? `Reading from Instagram did not go through: ${reason}` : reason;
+    default: return reason || 'Note';
+  }
+}
+
+export function liveLogRows(log = [], query = '', locale = undefined) {
+  const needle = String(query || '').trim().toLowerCase().replace(/^@/, '');
+  const rows = [];
+  for (const [index, entry] of (Array.isArray(log) ? log : []).entries()) {
+    if (!entry || !Number.isFinite(entry.at)) continue;
+    const text = liveLogText(entry, locale);
+    if (needle && !`${text} ${entry.username || ''}`.toLowerCase().includes(needle)) continue;
+    const isAction = Boolean(ACTION_WORDS[entry.kind]);
+    let outcome = '';
+    if (isAction) outcome = entry.outcome === 'done' ? (entry.dryRun ? 'Planned' : 'Done') : (OUTCOME_WORDS[entry.outcome] || '');
+    rows.push({
+      key: `${entry.at}:${index}`,
+      at: entry.at,
+      text,
+      outcome,
+      failed: ['failed', 'blocked', 'challenge', 'signed-out'].includes(entry.outcome),
+      dryRun: entry.dryRun === true,
+    });
+  }
+  return rows;
+}
+
+export function liveLogFileName(at = Date.now()) {
+  return `insta-toolbox-live-log-${dayKey(at)}.json`;
+}
+
+export function liveHourLabel(hour, locale = undefined) {
+  if (hour === 24) return 'Midnight (end of day)';
+  return hourLabel(hour, locale);
+}

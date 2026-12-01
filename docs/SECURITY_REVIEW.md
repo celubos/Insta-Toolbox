@@ -352,6 +352,17 @@ The app runs the same engine, client and allowlist in its main process, on the s
 - **Storage.** JSON files in the app's data folder, written atomically. The request log keeps no response content.
 - **Updates.** `electron-updater` checks GitHub releases when the packaged app starts and every 6 hours, never in an unpackaged run. Release promotion checks `latest.yml` and `latest-mac.yml` for the version, a single package and that package's SHA-512, and refuses blockmaps.
 
+### Live Like Me in the app
+
+Live Like Me acts on Instagram, so it runs only when the user starts it, in the app's Instagram window, as the signed-in account.
+
+- **Account.** Before each action, Watch's home-page read (cached for 20 minutes) confirms the signed-in account. A sign-out or a different account pauses the routine. No cookie, token or header is read.
+- **Clicks.** Each action loads one profile or post, then runs one script in an isolated world, never the page's main world. The script finds one control by its exact label, in the profile header or among the post's full-size controls. It clicks once and confirms the change. It never types and sends no request of its own.
+- **Unfollows.** It unfollows only accounts it followed itself, after the chosen wait, that do not follow back. It never unfollows anyone on the Don't unfollow list. Unfollowing waits for a followers list Watch read in the last 24 hours.
+- **Limits.** Follows and unfollows share an hourly and a daily limit, likes have a daily limit, and actions happen only in active hours, with a short break every ten actions. An Instagram block stops the routine for a day. A challenge pauses it until the user chooses Resume, and three failed actions in a row stop it.
+- **Reads.** Finding people reads source accounts' follower lists and profiles with Watch's client, allowlist and hourly budget, and leaves 60 requests an hour for Watch. A rate limit pauses both.
+- **Records.** Kept per account in the app's data folder. A dry run clicks nothing.
+
 ### Tampermonkey
 
 Tampermonkey no longer runs Watch. Its Watch tab shows a card that links to the app, and the engine is not started. The userscript keeps the exact `@grant` list. With the Chrome extension build installed, a Tampermonkey copy stands down.

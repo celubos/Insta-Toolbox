@@ -187,7 +187,11 @@ function openExternally(shell, raw) {
   if (target) void shell.openExternal(target);
 }
 
-export function createInstagramWindow({ BrowserWindow, shell, iconPath, url: startUrl = INSTAGRAM_HOME, hideOnClose = () => false }) {
+// `showOnReady: false` opens it hidden (Live Like Me can work in a hidden
+// window; Show Instagram window brings it forward).
+export function createInstagramWindow({
+  BrowserWindow, shell, iconPath, url: startUrl = INSTAGRAM_HOME, hideOnClose = () => false, showOnReady = true,
+}) {
   const window = new BrowserWindow({
     width: 1100,
     height: 900,
@@ -237,9 +241,9 @@ export function createInstagramWindow({ BrowserWindow, shell, iconPath, url: sta
     event.preventDefault();
     window.hide();
   });
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => { if (showOnReady) window.show(); });
   void window.loadURL(allowInstagramNavigation(startUrl) ? startUrl : INSTAGRAM_HOME).catch(() => {
-    if (!window.isDestroyed() && !window.isVisible()) window.show();
+    if (showOnReady && !window.isDestroyed() && !window.isVisible()) window.show();
   });
   return window;
 }

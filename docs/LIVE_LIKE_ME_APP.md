@@ -112,6 +112,6 @@ The per-hour limit must allow the daily one: hourly × 16 has to be at least dai
 | Part | Where | What it does |
 |---|---|---|
 | Scheduler | Main process | Pure functions, unit-tested: picks the next action within limits, delays and active hours, and records the result. |
-| Executor | The Instagram window | Navigation is done by the main process. The window's preload (isolated world) recognises the button by its localised label, clicks it and confirms the state change, then reports back. |
+| Executor | The Instagram window | Navigation is done by the main process, after Watch's home-page read confirms the signed-in account. A script in an isolated world recognises the button by its localised label, clicks it and confirms the state change, then reports back. |
 | Reads | Watch's Instagram client | Allowlisted GET requests by ID. |
 | Window | The Instagram window | Can be hidden. Background throttling is off while a routine runs. |

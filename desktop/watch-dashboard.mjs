@@ -26,11 +26,15 @@ export const CHANGED_CHANNEL = 'watch-dashboard:changed';
 // What the dashboard's permission-dependent controls see: the app needs no
 // browser permission for background checks or images, and has no mirror.
 export const DESKTOP_PERMISSIONS = Object.freeze({ background: true, nativeMessaging: false, media: true });
+// Live Like Me's commands (desktop only; the page sends them only here).
+export const LIVE_DASHBOARD_COMMANDS = Object.freeze([
+  'liveSnapshot', 'liveStart', 'liveStop', 'liveResume', 'liveUpdateSettings', 'liveShowWindow', 'liveExportLog',
+]);
 // Every command the dashboard sends, plus the app's own.
 export const DASHBOARD_COMMANDS = Object.freeze([
   'snapshot', 'checkNow', 'addPerson', 'removePerson', 'updateSettings', 'completeSetup', 'markSeen',
   'import47', 'exportAll', 'clearAll', 'estimateCycle', 'testSound', 'keptMedia', 'checkForUpdate',
-  'installUpdate', 'openInstagram', 'pause', 'resume',
+  'installUpdate', 'openInstagram', 'pause', 'resume', ...LIVE_DASHBOARD_COMMANDS,
 ]);
 const EXPORT_DOCS = Object.freeze(['meta', 'lists', 'events', 'dm', 'stories', 'profiles']);
 const NO_UPDATE = Object.freeze({ version: '', latest: '', available: false, ready: false, download: null });
@@ -113,8 +117,14 @@ export function createDashboardCommands({
   beep = () => {},
   updater = null,
   media = null,
+  // The Live Like Me runner (live-like-me.mjs), when it runs.
+  live = null,
 }) {
   const store = service.store;
+  const requireLive = () => {
+    if (!live) throw new Error('Live Like Me is not running in this app. Restart Insta Toolbox.');
+    return live;
+  };
   const commands = {
     snapshot: async () => buildDashboardSnapshot({
       service,
@@ -179,6 +189,13 @@ export function createDashboardCommands({
       return updater.install();
     },
     openInstagram: async () => { openInstagram(); return true; },
+    liveSnapshot: async () => (live ? live.snapshot() : { available: false }),
+    liveStart: () => requireLive().start(),
+    liveStop: () => requireLive().stop(),
+    liveResume: () => requireLive().resume(),
+    liveUpdateSettings: ({ patch }) => requireLive().updateSettings(isPlainObject(patch) ? patch : {}),
+    liveShowWindow: async () => requireLive().showWindow(),
+    liveExportLog: async () => requireLive().exportLog(),
   };
   return Object.freeze({
     commands,

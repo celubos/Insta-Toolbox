@@ -42,6 +42,11 @@ import {
   validateWizardStep,
   wizardDraft,
 } from '../browser-extension/dashboard-model.js';
+import {
+  DESKTOP_SECTIONS, LIVE_LIMIT_FIELDS, LIVE_TEXT, SECTIONS, liveBlockedText, liveControls, liveCountdown, liveLimitInfo,
+  liveLogFileName, liveLogRows, liveLogText, liveMeters, liveProblems, liveSettingError, liveSettingPatch, liveSourceRows,
+  liveStatusLine, liveStatusState, liveSummaryText, liveWarning, mergeLiveSettings, parseUsernames,
+} from '../browser-extension/dashboard-model.js';
 
 const MINUTE = 60_000;
 // Local dates, so the tests pass in any time zone. Day 0 is 30 November.
@@ -413,4 +418,177 @@ test('the page picks its host from the desktop preload and keeps the extension p
   const html = await readFile(new URL('../browser-extension/dashboard.html', import.meta.url), 'utf8');
   assert.match(html, /id="update-restart"[^>]*hidden>Restart now</);
   assert.equal((html.match(/aria-live=/g) || []).length, 1, 'still one live region');
+});
+
+// --- Live Like Me (desktop app only) ---
+
+// A liveSnapshot as the app sends it.
+function liveSnapshot(overrides = {}) {
+  const settings = {
+    sources: ['src_one', 'src_two'], follow: true, likesPerUser: 2, unfollow: { enabled: true, afterDays: 5 },
+    engage: { feedLikes: false, storyViews: false },
+    filters: { skipPrivate: true, followersMin: 30, followersMax: 5_000, followingMin: 10, followingMax: 7_500, ratioMin: 0.2, ratioMax: 4 },
+    limits: { actionsPerHour: 20, actionsPerDay: 150, likesPerDay: 100, storyViewsPerDay: 300 },
+    activeHours: { start: 9, end: 22 }, dontUnfollow: [], dryRun: false,
+  };
+  return {
+    available: true,
+    account: { id: '100', username: 'me' },
+    settings,
+    defaults: structuredClone(settings),
+    recommended: { actionsPerHour: 30, actionsPerDay: 200, likesPerDay: 200, likesPerUser: 3, storyViewsPerDay: 500 },
+    problems: [],
+    warnings: [{ key: 'sources', text: 'Five or more sources spreads follows more naturally.' }],
+    notes: [],
+    state: 'stopped',
+    running: false,
+    statusText: 'Not running.',
+    blockedUntil: 0,
+    next: null,
+    counters: { hour: { used: 3, limit: 20 }, day: { used: 150, limit: 150 }, likes: { used: 0, limit: 0 } },
+    summary: { today: { follows: 1, unfollows: 2, likes: 0 }, total: { follows: 40, unfollows: 12, likes: 77 } },
+    log: [],
+    logTotal: 0,
+    sources: [{ username: 'src_one', state: 'reading' }, { username: 'src_two', state: 'missing' }],
+    ...overrides,
+  };
+}
+
+test('Live Like Me is a desktop-only section', () => {
+  assert.ok(SECTIONS.includes('live'));
+  assert.deepEqual(DESKTOP_SECTIONS, ['live']);
+  assert.equal(sectionFromHash('#live', true, 'desktop'), 'live');
+  assert.equal(sectionFromHash('#live', true), 'feed', 'the extension has no Live Like Me section');
+  assert.equal(sectionFromHash('#live', false, 'extension'), 'setup');
+});
+
+test('Live Like Me: the main button, status line and problems', () => {
+  assert.deepEqual(liveControls(liveSnapshot()), { primary: { label: 'Start', command: 'Start', disabled: false }, secondary: null });
+  const dry = liveSnapshot();
+  dry.settings.dryRun = true;
+  assert.equal(liveControls(dry).primary.label, 'Start dry run');
+  assert.deepEqual(liveControls(liveSnapshot({ state: 'running', running: true })).primary, { label: 'Stop', command: 'Stop', disabled: false });
+  assert.deepEqual(liveControls(liveSnapshot({ state: 'paused' })), {
+    primary: { label: 'Resume', command: 'Resume', disabled: false }, secondary: { label: 'Stop', command: 'Stop', disabled: false },
+  });
+  const problems = ['The hourly limit (5) is too low for 150 a day. Raise it to at least 10.', 'Active hours must end after they start.',
+    'Followers: the minimum is above the maximum.', 'Add at least one source account to follow from (five or more works best).',
+    'Watch has not confirmed your Instagram account yet. Sign in in the Instagram window and finish setting up Watch.'];
+  const blocked = liveSnapshot({ problems });
+  assert.equal(liveControls(blocked).primary.disabled, true, 'problems block Start');
+  assert.deepEqual(liveProblems(blocked, 'limits'), [problems[0]]);
+  assert.deepEqual(liveProblems(blocked, 'activeHours'), [problems[1]]);
+  assert.deepEqual(liveProblems(blocked, 'filters'), [problems[2]]);
+  assert.deepEqual(liveProblems(blocked, 'sources'), [problems[3]]);
+  assert.deepEqual(liveProblems(blocked, 'account'), [problems[4]]);
+  assert.equal(liveProblems(blocked).length, 5);
+  const until = new Date(2026, 11, 2, 15, 40).getTime();
+  const stopped = liveSnapshot({ blockedUntil: until, statusText: 'Instagram blocked actions. Live Like Me stopped; try again tomorrow.' });
+  assert.equal(liveControls(stopped).primary.disabled, true);
+  assert.equal(liveStatusState(stopped), 'needs-you');
+  assert.equal(liveBlockedText(stopped, 'en-US'), 'Instagram blocked actions. You can start again after 3:40 PM tomorrow.');
+  assert.equal(liveStatusLine(stopped), 'Instagram blocked actions. Live Like Me stopped; try again tomorrow.');
+  assert.equal(liveStatusState(liveSnapshot({ state: 'running' })), 'running');
+  assert.equal(liveStatusState(liveSnapshot({ state: 'paused' })), 'paused');
+  assert.equal(liveStatusLine(null), 'Live Like Me is not running in this app. Restart Insta Toolbox.');
+  assert.equal(liveControls({ available: false }).primary.disabled, true);
+});
+
+test('Live Like Me: counters against limits, countdown and summary', () => {
+  assert.deepEqual(liveMeters(liveSnapshot()), [
+    { key: 'hour', label: 'Follows and unfollows this hour', used: 3, limit: 20, ratio: 0.15, full: false, text: '3 of 20' },
+    { key: 'day', label: 'Follows and unfollows today', used: 150, limit: 150, ratio: 1, full: true, text: '150 of 150' },
+    { key: 'likes', label: 'Likes today', used: 0, limit: 0, ratio: 0, full: false, text: '0 of 0' },
+  ]);
+  const now = new Date(2026, 11, 2, 12, 0).getTime();
+  assert.equal(liveCountdown(null, now), '');
+  assert.equal(liveCountdown({ at: now + 500 }, now), 'Next step any moment now.');
+  assert.equal(liveCountdown({ at: now + 41_200 }, now), 'Next step in 42 s.');
+  assert.equal(liveCountdown({ at: now + 3 * MINUTE + 5_000 }, now), 'Next step in 3 min 5 s.');
+  assert.equal(liveCountdown({ at: now + 45 * MINUTE }, now), 'Next step in 45 min.');
+  assert.equal(liveCountdown({ at: new Date(2026, 11, 2, 15, 40).getTime() }, now, 'en-US'), 'Next step at 3:40 PM.');
+  assert.equal(liveCountdown({ at: new Date(2026, 11, 3, 9, 5).getTime() }, now, 'en-US'), 'Next step at 9:05 AM tomorrow.');
+  assert.equal(liveSummaryText(liveSnapshot()), 'Last 24 hours: 1 follow, 0 likes, 2 unfollows. In total: 40 follows, 77 likes, 12 unfollows.');
+});
+
+test('Live Like Me: limits show their default and the warning above the recommended value', () => {
+  const live = liveSnapshot();
+  assert.deepEqual(liveLimitInfo(live, 'actionsPerHour'), {
+    value: 20, defaultValue: 20, isDefault: true, recommended: 30, warning: '',
+    hint: 'Default 20. Above 30, Instagram is more likely to block actions.',
+  });
+  live.settings.limits.actionsPerHour = 40;
+  live.warnings.push({ key: 'actionsPerHour', text: 'Above 30 makes it more likely Instagram blocks actions.' });
+  const info = liveLimitInfo(live, 'actionsPerHour');
+  assert.equal(info.isDefault, false);
+  assert.equal(info.warning, 'Above 30 makes it more likely Instagram blocks actions.');
+  assert.equal(liveWarning(live, 'sources'), 'Five or more sources spreads follows more naturally.');
+  assert.deepEqual(LIVE_LIMIT_FIELDS.map((field) => field.key), ['actionsPerHour', 'actionsPerDay', 'likesPerDay']);
+  assert.deepEqual(liveSourceRows(live), [
+    { username: 'src_one', note: '' },
+    { username: 'src_two', note: 'Not found on Instagram. Tried again tomorrow.' },
+  ]);
+});
+
+test('Live Like Me: one control, one checked patch', () => {
+  assert.deepEqual(liveSettingPatch('limits.actionsPerHour', '25'), { limits: { actionsPerHour: 25 } });
+  assert.equal(liveSettingPatch('limits.actionsPerHour', '0'), null);
+  assert.equal(liveSettingPatch('limits.actionsPerHour', '2.5'), null);
+  assert.equal(liveSettingPatch('limits.actionsPerHour', ''), null);
+  assert.equal(liveSettingPatch('limits.storyViewsPerDay', 10), null, 'Engage limits are not editable yet');
+  assert.deepEqual(liveSettingPatch('filters.ratioMin', '0.25'), { filters: { ratioMin: 0.25 } });
+  assert.equal(liveSettingPatch('filters.ratioMin', 'x'), null);
+  assert.deepEqual(liveSettingPatch('dryRun', true), { dryRun: true });
+  assert.equal(liveSettingPatch('dryRun', 'yes'), null);
+  assert.deepEqual(liveSettingPatch('likesPerUser', 3), { likesPerUser: 3 });
+  assert.equal(liveSettingPatch('likesPerUser', 4), null);
+  assert.deepEqual(liveSettingPatch('activeHours.end', 24), { activeHours: { end: 24 } });
+  assert.equal(liveSettingPatch('engage.feedLikes', true), null);
+  assert.deepEqual(liveSettingPatch('sources', ['@One', 'one', 'bad name']), { sources: ['one'] });
+  assert.equal(liveSettingError('limits.actionsPerDay'), 'Enter a whole number from 1 to 1,000.');
+  assert.deepEqual(parseUsernames('@One, two;  three bad!name two'), { names: ['one', 'two', 'three'], invalid: ['bad!name'] });
+  const merged = mergeLiveSettings(liveSnapshot().settings, { limits: { actionsPerHour: 25 }, sources: ['x'] });
+  assert.equal(merged.limits.actionsPerHour, 25);
+  assert.equal(merged.limits.actionsPerDay, 150);
+  assert.deepEqual(merged.sources, ['x']);
+});
+
+test('Live Like Me: the log in plain words, searchable', () => {
+  const at = new Date(2026, 11, 2, 12, 0).getTime();
+  const log = [
+    { at: at + 6, kind: 'rest', outcome: 'rest', reason: 'Hourly follow and unfollow limit reached.', until: new Date(2026, 11, 2, 15, 40).getTime() },
+    { at: at + 5, kind: 'follow', username: 'sam', outcome: 'blocked', reason: 'Instagram said "try again later".' },
+    { at: at + 4, kind: 'like', username: 'sam', outcome: 'done' },
+    { at: at + 3, kind: 'follow', username: 'kim', outcome: 'done', dryRun: true },
+    { at: at + 2, kind: 'unfollow', username: 'old', outcome: 'skipped', reason: 'You no longer follow this account.' },
+    { at: at + 1, kind: 'stop', outcome: 'done', reason: 'Stopped by you.' },
+    { at: at, kind: 'start', outcome: 'done' },
+  ];
+  const rows = liveLogRows(log, '', 'en-US');
+  assert.deepEqual(rows.map((row) => row.text), [
+    'Resting until 3:40 PM: Hourly follow and unfollow limit reached.',
+    'Follow @sam: Instagram said "try again later".',
+    'Liked a post from @sam',
+    'Dry run: would follow @kim',
+    'Unfollow @old: You no longer follow this account.',
+    'Stopped: Stopped by you.',
+    'Started',
+  ]);
+  assert.deepEqual(rows.map((row) => row.outcome), ['', 'Blocked by Instagram', 'Done', 'Planned', 'Skipped', '', '']);
+  assert.deepEqual(rows.map((row) => row.failed), [false, true, false, false, false, false, false]);
+  assert.deepEqual(liveLogRows(log, '@sam').map((row) => row.at), [at + 5, at + 4]);
+  assert.deepEqual(liveLogRows(log, 'dry run').map((row) => row.at), [at + 3]);
+  assert.equal(liveLogText({ kind: 'read', outcome: 'failed', reason: 'Network error.' }), 'Reading from Instagram did not go through: Network error.');
+  assert.equal(liveLogFileName(at), 'insta-toolbox-live-log-2026-12-02.json');
+  assert.ok(LIVE_TEXT.intro.length > 40);
+});
+
+test('the Live Like Me section is in the page, hidden until the app shows it, with no second live region', async () => {
+  const html = await readFile(new URL('../browser-extension/dashboard.html', import.meta.url), 'utf8');
+  assert.match(html, /id="tab-live" data-section="live" aria-controls="panel-live"[^>]*hidden>Live Like Me</);
+  assert.match(html, /<section class="panel" id="panel-live" role="tabpanel" aria-labelledby="tab-live" hidden>/);
+  assert.equal((html.match(/aria-live=/g) || []).length, 1);
+  const page = await readFile(new URL('../browser-extension/dashboard.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /extension\/live|planner\.js/, 'the page never imports the planner, so the extension keeps working');
+  assert.match(page, /setAttribute\('role', 'switch'\)/, 'Dry run is a switch');
 });
