@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
+  ALERT_OPTIONS,
+  KEEP_OPTIONS,
+  TEXT,
   WIZARD_STEPS,
+  alertOptionsFor,
+  backgroundSetting,
   buildSettingsPatch,
+  hostKind,
+  hostText,
+  keepOptionsFor,
+  loginItemTitle,
+  updateBanner,
+  updateSetting,
+  wizardStepsFor,
   clearConfirmed,
   dmTrackingReady,
   droppedRows,
@@ -291,4 +304,113 @@ test('small words', () => {
   assert.equal(clearConfirmed('clear all'), false);
   assert.equal(dmTrackingReady({ queries: { PolarisDirectInboxQuery: {} } }), false);
   assert.equal(dmTrackingReady({ queries: { PolarisDirectInboxQuery: {}, IGDThreadDetailQuery: {} } }), true);
+});
+
+// --- The desktop app's Watch window (the same page, host kind 'desktop') ---
+
+const CHROME_WORDS = /chrome|browser|extension|toolbar/i;
+
+test('the desktop app gets its own setup steps, worded for the app', () => {
+  assert.equal(wizardStepsFor('extension', 'win32'), WIZARD_STEPS, 'the extension keeps its ten steps');
+  assert.equal(wizardStepsFor(undefined), WIZARD_STEPS);
+  const windows = wizardStepsFor('desktop', 'win32');
+  assert.deepEqual(windows.map((step) => step.id), ['account', 'people', 'track', 'keep', 'alerts', 'retention', 'cadence', 'background', 'import']);
+  assert.equal(windows.find((step) => step.id === 'background').title, 'Start with Windows');
+  assert.equal(wizardStepsFor('desktop', 'darwin').find((step) => step.id === 'background').title, 'Open at login');
+  assert.match(windows[0].intro, /the app's Instagram window/);
+  for (const step of windows) {
+    assert.doesNotMatch(`${step.title} ${step.intro}`, CHROME_WORDS, step.id);
+  }
+  assert.equal(hostKind('desktop'), 'desktop');
+  assert.equal(hostKind('anything else'), 'extension');
+  assert.equal(loginItemTitle('win32'), 'Start with Windows');
+  assert.equal(loginItemTitle('darwin'), 'Open at login');
+});
+
+test('desktop words never mention Chrome, and sign-in happens in the app\'s window', () => {
+  assert.equal(hostText('extension'), TEXT);
+  for (const platform of ['win32', 'darwin']) {
+    const words = hostText('desktop', platform);
+    for (const [key, value] of Object.entries(words)) assert.doesNotMatch(value, CHROME_WORDS, `${platform} ${key}`);
+    assert.equal(words.noOwner, 'Sign in to Instagram in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.');
+    assert.equal('desktopNeedsApp' in words, false, 'the mirror does not exist in the app');
+    const background = backgroundSetting('desktop', platform);
+    const update = updateSetting('desktop', platform);
+    for (const value of [background.title, background.label, background.hint, update.label, update.hint]) {
+      assert.doesNotMatch(value, CHROME_WORDS, value);
+    }
+    for (const option of [...alertOptionsFor('desktop', platform), ...keepOptionsFor('desktop')]) {
+      assert.doesNotMatch(`${option.label} ${option.hint || ''}`, CHROME_WORDS, option.label);
+    }
+  }
+  assert.deepEqual(backgroundSetting('desktop', 'win32'), {
+    title: 'Start with Windows',
+    label: 'Start with Windows (in the tray)',
+    hint: 'Insta Toolbox starts in the tray when you sign in, so Watch keeps checking. Closing the window keeps it running in the tray.',
+  });
+  assert.equal(backgroundSetting('desktop', 'darwin').label, 'Open at login (in the menu bar)');
+  assert.deepEqual(backgroundSetting('extension'), { title: 'After Chrome closes', label: 'Keep checking after Chrome closes', hint: TEXT.backgroundHint });
+  assert.equal(updateSetting('desktop', 'win32').label, 'Install updates automatically');
+  assert.equal(updateSetting('desktop', 'darwin').label, 'Check for updates', 'unsigned macOS builds cannot install themselves');
+  assert.equal(updateSetting('extension').label, 'Check for a new version once a day');
+  // The app has no toolbar badge.
+  assert.deepEqual(alertOptionsFor('desktop', 'win32').map((option) => option.key), ['notification', 'sound', 'dailySummary']);
+  assert.equal(alertOptionsFor('desktop', 'win32')[0].label, 'Windows notification');
+  assert.equal(alertOptionsFor('desktop', 'darwin')[0].label, 'Notification');
+  assert.equal(alertOptionsFor('extension'), ALERT_OPTIONS);
+  assert.equal(keepOptionsFor('extension'), KEEP_OPTIONS);
+  assert.match(keepOptionsFor('desktop').find((option) => option.value === 'media').hint, /photos/);
+});
+
+test('the desktop wizard starts with Start with Windows on and has no desktop mirror', () => {
+  const first = wizardDraft({}, { kind: 'desktop', setupDone: false });
+  assert.equal(first.runWhenChromeClosed, true, 'on by default in setup');
+  assert.equal('desktopMirror' in first, false);
+  const patch = buildSettingsPatch(first);
+  assert.equal(patch.runWhenChromeClosed, true);
+  assert.equal('desktopMirror' in patch, false);
+  const { runWhenChromeClosed: _desktop, ...rest } = first;
+  const { runWhenChromeClosed: _extension, desktopMirror: _mirror, ...extension } = wizardDraft({});
+  assert.deepEqual(rest, extension, 'every other choice matches the extension');
+  // Running setup again shows the app's real choice.
+  assert.equal(wizardDraft({ runWhenChromeClosed: false }, { kind: 'desktop', setupDone: true }).runWhenChromeClosed, false);
+  assert.equal(wizardDraft({ runWhenChromeClosed: true }, { kind: 'desktop', setupDone: true }).runWhenChromeClosed, true);
+  assert.equal(wizardDraft({}, { kind: 'extension', setupDone: false }).runWhenChromeClosed, false, 'the extension asks Chrome first');
+
+  const context = { kind: 'desktop', platform: 'win32' };
+  assert.equal(validateWizard(first, context).ok, true);
+  const nothing = { ...first, track: { yourLists: false, friendLists: false, dms: false, stories: false, posts: false } };
+  assert.deepEqual(validateWizard(nothing, context), { ok: false, step: 2, message: 'Pick at least one thing to watch.' });
+});
+
+test('the update banner: steps in the extension, restart or a GitHub link in the app', () => {
+  const link = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest';
+  assert.deepEqual(updateBanner(null), { show: false });
+  assert.deepEqual(updateBanner({ version: '5.0.0', latest: '5.0.1', available: false }), { show: false });
+  assert.deepEqual(updateBanner({ version: '5.0.0', latest: '5.0.1', available: true, download: link }), {
+    show: true, mode: 'steps', title: 'Insta Toolbox 5.0.1 is available (you have 5.0.0).', href: link,
+  });
+  assert.equal(updateBanner({ version: '5.0.0', latest: '5.0.1', available: true, download: 'https://evil.example/x.zip' }).href, null);
+
+  const ready = { version: '5.0.0', latest: '5.0.1', available: true, ready: true, download: null };
+  assert.deepEqual(updateBanner(ready, 'desktop'), { show: true, mode: 'restart', title: 'Insta Toolbox 5.0.1 is ready — it installs when you restart.' });
+  assert.deepEqual(updateBanner({ ...ready, ready: false }, 'desktop'), { show: false }, 'still downloading in the background');
+  assert.deepEqual(updateBanner({ ...ready, ready: false, download: link }, 'desktop'), {
+    show: true, mode: 'link', title: 'Insta Toolbox 5.0.1 is available (you have 5.0.0).', href: link,
+  });
+  assert.deepEqual(updateBanner({ ...ready, ready: false, download: 'https://evil.example/' }, 'desktop'), { show: false });
+  assert.deepEqual(updateBanner({ ...ready, latest: '<b>' }, 'desktop'), { show: false });
+  assert.deepEqual(updateBanner({ version: '5.0.0', latest: '', available: false, ready: false, download: null }, 'desktop'), { show: false });
+});
+
+test('the page picks its host from the desktop preload and keeps the extension path', async () => {
+  const page = await readFile(new URL('../browser-extension/dashboard.js', import.meta.url), 'utf8');
+  assert.match(page, /globalThis\.instaToolboxDesktop\?\.kind === 'desktop' \? globalThis\.instaToolboxDesktop : null/);
+  assert.match(page, /const chromeApi = desktopApi \?\? globalThis\.chrome;/);
+  assert.doesNotMatch(page, /M\.WIZARD_STEPS/, 'the wizard follows the host\'s steps');
+  assert.match(page, /send\('openInstagram'\)/);
+  assert.match(page, /send\('installUpdate'\)/);
+  const html = await readFile(new URL('../browser-extension/dashboard.html', import.meta.url), 'utf8');
+  assert.match(html, /id="update-restart"[^>]*hidden>Restart now</);
+  assert.equal((html.match(/aria-live=/g) || []).length, 1, 'still one live region');
 });

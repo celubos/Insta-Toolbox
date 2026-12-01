@@ -2,11 +2,22 @@
 // sends commands back; the worker is the only writer. Pure logic lives in
 // dashboard-model.js. Usernames and message text come from Instagram, so they
 // only ever reach the page through textContent and createElement.
+//
+// The same page is the Insta Toolbox desktop app's Watch window. There a
+// preload provides `instaToolboxDesktop` (kind 'desktop'), shaped like the
+// parts of chrome.runtime and chrome.storage this page uses, and the app's
+// main process answers the same commands.
 
 import * as M from './dashboard-model.js';
 
-const chromeApi = globalThis.chrome;
+const desktopApi = globalThis.instaToolboxDesktop?.kind === 'desktop' ? globalThis.instaToolboxDesktop : null;
+const chromeApi = desktopApi ?? globalThis.chrome;
+const HOST = desktopApi ? 'desktop' : 'extension';
 const hasWorker = Boolean(chromeApi?.runtime?.sendMessage);
+// The platform comes with the first snapshot (desktop only).
+const platform = () => String(state.snapshot?.hostInfo?.platform || '');
+const words = () => M.hostText(HOST, platform());
+const steps = () => M.wizardStepsFor(HOST, platform());
 const REFRESH_MS = 30_000;
 const DEBOUNCE_MS = 300;
 const NOTICE_MS = 12_000;
@@ -110,7 +121,7 @@ function announce(text) {
 // --- Messaging ---
 
 async function send(command, args) {
-  if (!hasWorker) return { ok: false, error: M.TEXT.noExtension };
+  if (!hasWorker) return { ok: false, error: words().noExtension };
   try {
     const answer = await chromeApi.runtime.sendMessage({ type: 'watch:command', command, args });
     return answer && typeof answer === 'object' ? answer : { ok: false, error: M.TEXT.notConnected };
@@ -265,7 +276,7 @@ function trackControls(ctx) {
   const chooser = ctx.when(threadChooser(ctx), () => ctx.get('dmScope') === 'chosen' && threads().length > 0);
   const ready = noteNode((node) => {
     const isReady = M.dmTrackingReady(state.snapshot?.meta);
-    node.textContent = isReady ? M.TEXT.dmReady : M.TEXT.dmNotReady;
+    node.textContent = isReady ? words().dmReady : words().dmNotReady;
     node.classList.toggle('note-warn', !isReady);
   });
   ctx.effects.push(ready.effect);
@@ -312,11 +323,11 @@ function threadChooser(ctx) {
 }
 
 function keepControls(ctx) {
-  return [radioGroup(ctx, 'keep', 'Keep a copy of what was unsent or deleted', M.KEEP_OPTIONS)];
+  return [radioGroup(ctx, 'keep', 'Keep a copy of what was unsent or deleted', M.keepOptionsFor(HOST))];
 }
 
 function alertControls(ctx) {
-  const flags = M.ALERT_OPTIONS.map((option) => {
+  const flags = M.alertOptionsFor(HOST, platform()).map((option) => {
     const field = checkField(ctx, `alerts.${option.key}`, option.label, option.hint);
     if (option.key === 'sound') {
       const test = el('button', { type: 'button', class: 'btn btn-quiet' }, 'Play test sound');
@@ -357,8 +368,11 @@ function cadenceControls(ctx) {
   return [radioGroup(ctx, 'cadence', 'Lists and profiles', M.CADENCE_OPTIONS), fixed, poll];
 }
 
+// After Chrome closes (extension), or Start with Windows (desktop app). Both
+// use the `runWhenChromeClosed` setting; the app turns it into its login item.
 function backgroundControls(ctx) {
-  return [checkField(ctx, 'runWhenChromeClosed', 'Keep checking after Chrome closes', M.TEXT.backgroundHint)];
+  const words = M.backgroundSetting(HOST, platform());
+  return [checkField(ctx, 'runWhenChromeClosed', words.label, words.hint)];
 }
 
 // --- People picker and limit, used in the wizard and People ---
@@ -548,7 +562,7 @@ async function exportAll(button) {
   button.disabled = false;
   if (!answer.ok) { announce(answer.error); return; }
   download(answer.value, M.exportFileName('all'));
-  announce('Export saved to your downloads.');
+  announce(words().exportSaved);
 }
 
 // --- Header and tabs ---
@@ -589,14 +603,32 @@ checkNowButton.addEventListener('click', async () => {
   scheduleRefresh(DEBOUNCE_MS);
 });
 
+const updateRestart = byId('update-restart');
+updateRestart.addEventListener('click', async () => {
+  updateRestart.disabled = true;
+  announce('Restarting to install the update.');
+  const answer = await send('installUpdate');
+  if (!answer.ok) {
+    announce(answer.error);
+    updateRestart.disabled = false;
+  }
+});
+
 function renderUpdate(snap) {
-  const banner = byId('update');
-  const update = snap.update;
-  banner.hidden = !update?.available;
-  if (!update?.available) return;
-  byId('update-title').textContent = `Insta Toolbox ${update.latest} is available (you have ${update.version}).`;
-  const link = byId('update-download');
-  if (/^https:\/\/github\.com\//.test(update.download)) link.href = update.download;
+  const banner = M.updateBanner(snap.update, HOST);
+  byId('update').hidden = !banner.show;
+  if (!banner.show) return;
+  byId('update-title').textContent = banner.title;
+  // Extension: how to update by hand. Desktop: restart, or a GitHub link.
+  byId('update-steps').hidden = banner.mode !== 'steps';
+  byId('update-actions').hidden = banner.mode === 'steps';
+  updateRestart.hidden = banner.mode !== 'restart';
+  const link = byId('update-link');
+  link.hidden = banner.mode !== 'link';
+  if (banner.href) {
+    byId('update-download').href = banner.href;
+    link.href = banner.href;
+  }
 }
 
 function renderHeader(snap) {
@@ -848,7 +880,7 @@ byId('log-requests').addEventListener('change', (event) => {
 byId('log-export').addEventListener('click', () => {
   if (!state.snapshot) return;
   download(M.logExport(state.snapshot), M.exportFileName('log'));
-  announce('Log saved to your downloads.');
+  announce(words().logSaved);
 });
 
 function renderLog(snap) {
@@ -925,16 +957,18 @@ function buildSettings() {
     go('setup');
   });
 
-  const desktop = checkField(ctx, 'desktopMirror', 'Send changes to the Insta Toolbox desktop app', M.TEXT.desktopNeedsApp);
-  const updates = checkField(ctx, 'updateCheck', 'Check for a new version once a day',
-    'Asks GitHub for the latest release number. Nothing about you or your account is sent.');
+  // The desktop mirror is how the extension reaches the app; the app has none.
+  const desktop = HOST === 'desktop' ? null
+    : settingsBlock('Desktop app', checkField(ctx, 'desktopMirror', 'Send changes to the Insta Toolbox desktop app', M.TEXT.desktopNeedsApp));
+  const updateWords = M.updateSetting(HOST, platform());
+  const updates = checkField(ctx, 'updateCheck', updateWords.label, updateWords.hint);
   const perHour = numberField(ctx, 'requestsPerHour', 'Most requests per hour', {
     min: M.REQUESTS_PER_HOUR.min,
     max: M.REQUESTS_PER_HOUR.max,
     hint: `From ${M.REQUESTS_PER_HOUR.min} to ${M.REQUESTS_PER_HOUR.max}; 240 to start. Fewer requests means slower checks and less chance Instagram asks Watch to slow down.`,
   });
 
-  settingsBody.replaceChildren(
+  settingsBody.replaceChildren(...[
     settingsBlock('What to watch', trackControls(ctx)),
     settingsBlock('What to keep', keepControls(ctx)),
     settingsBlock('Alerts', alertControls(ctx)),
@@ -942,8 +976,8 @@ function buildSettings() {
     settingsBlock('How often to check', cadenceControls(ctx)),
     settingsBlock('People', settingsLimit.root),
     settingsBlock('Requests to Instagram', perHour),
-    settingsBlock('After Chrome closes', backgroundControls(ctx)),
-    settingsBlock('Desktop app', desktop),
+    settingsBlock(M.backgroundSetting(HOST, platform()).title, backgroundControls(ctx)),
+    desktop,
     settingsBlock('Updates', updates),
     settingsBlock('Your data',
       el('div', { class: 'field' }, exportButton, el('span', { class: 'hint' }, 'A JSON file with every change, list and setting.')),
@@ -956,7 +990,7 @@ function buildSettings() {
       el('p', { class: 'muted', id: `${clearId}-hint` }, M.TEXT.clearHint),
       el('div', { class: 'field' }, el('label', { class: 'field-label', for: clearId }, 'Type clear to confirm'), clearInput),
       clearButton),
-  );
+  ].filter(Boolean));
 }
 
 function renderSettings() {
@@ -982,7 +1016,7 @@ const wizard = {
 function wizardContext() {
   const meta = state.snapshot?.meta;
   const info = M.limitInfo(meta);
-  return { peopleCount: info.count, limit: info.limit, uncapped: info.uncapped };
+  return { peopleCount: info.count, limit: info.limit, uncapped: info.uncapped, kind: HOST, platform: platform() };
 }
 
 function showWizardError(message, { tone = 'error' } = {}) {
@@ -996,7 +1030,7 @@ async function wizardSet(path, value) {
   const gated = await permissionGate(path, value);
   state.wizard.draft = M.setPath(state.wizard.draft, path, gated.value);
   state.wizard.ctx?.sync();
-  const step = M.WIZARD_STEPS[state.wizard.step];
+  const step = steps()[state.wizard.step];
   if (gated.message) showWizardError(gated.message, { tone: 'note' });
   else if (!wizard.error.hidden && M.validateWizardStep(step.id, state.wizard.draft, wizardContext()).ok) showWizardError('');
 }
@@ -1014,11 +1048,21 @@ function accountStep(ctx) {
     again.disabled = false;
     after.hidden = Boolean(state.snapshot?.meta.owner);
   });
+  // The extension opens Instagram in a browser tab; the app opens its own
+  // Instagram window, where you sign in.
+  let open;
+  if (HOST === 'desktop') {
+    open = el('button', { type: 'button', class: 'btn primary' }, 'Open Instagram');
+    open.addEventListener('click', async () => {
+      const answer = await send('openInstagram');
+      if (!answer.ok) announce(answer.error);
+    });
+  } else {
+    open = el('a', { class: 'btn', href: 'https://www.instagram.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Instagram');
+  }
   help.append(
-    el('p', {}, M.TEXT.noOwner),
-    el('div', { class: 'button-row' },
-      el('a', { class: 'btn', href: 'https://www.instagram.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Instagram'),
-      again),
+    el('p', {}, words().noOwner),
+    el('div', { class: 'button-row' }, open, again),
     after);
   ctx.effects.push(() => {
     const owner = state.snapshot?.meta.owner;
@@ -1083,8 +1127,8 @@ function stepContent(id, ctx) {
 
 function buildWizardStep() {
   const index = state.wizard.step;
-  const step = M.WIZARD_STEPS[index];
-  const total = M.WIZARD_STEPS.length;
+  const step = steps()[index];
+  const total = steps().length;
   const ctx = createCtx({ get: (path) => M.getPath(state.wizard.draft, path), set: wizardSet });
   state.wizard.ctx = ctx;
   state.signatures['wizard-owner'] = null;
@@ -1103,7 +1147,7 @@ function buildWizardStep() {
 }
 
 function goToStep(index) {
-  state.wizard.step = Math.max(0, Math.min(M.WIZARD_STEPS.length - 1, index));
+  state.wizard.step = Math.max(0, Math.min(steps().length - 1, index));
   buildWizardStep();
   wizard.title.focus();
 }
@@ -1111,7 +1155,7 @@ function goToStep(index) {
 wizard.back.addEventListener('click', () => goToStep(state.wizard.step - 1));
 
 wizard.next.addEventListener('click', async () => {
-  const step = M.WIZARD_STEPS[state.wizard.step];
+  const step = steps()[state.wizard.step];
   const check = M.validateWizardStep(step.id, state.wizard.draft, wizardContext());
   if (!check.ok) { showWizardError(check.message); return; }
   // The recommended keep mode is preselected, so its image permission is
@@ -1125,12 +1169,12 @@ wizard.next.addEventListener('click', async () => {
       return;
     }
   }
-  if (state.wizard.step < M.WIZARD_STEPS.length - 1) { goToStep(state.wizard.step + 1); return; }
+  if (state.wizard.step < steps().length - 1) { goToStep(state.wizard.step + 1); return; }
   await finishWizard();
 });
 
 wizard.quick.addEventListener('click', async () => {
-  const step = M.WIZARD_STEPS[state.wizard.step];
+  const step = steps()[state.wizard.step];
   const check = M.validateWizardStep(step.id, state.wizard.draft, wizardContext());
   if (!check.ok) { showWizardError(check.message); return; }
   // Thumbnails are recommended; their image permission is asked inside this click.
@@ -1160,7 +1204,7 @@ async function finishWizard() {
 
 function renderSetup(snap, entered) {
   if (!state.wizard.draft) {
-    state.wizard.draft = M.wizardDraft(snap.meta.settings);
+    state.wizard.draft = M.wizardDraft(snap.meta.settings, { kind: HOST, setupDone: snap.meta.setupDone === true });
     state.wizard.step = 0;
     buildWizardStep();
   } else if (entered || !state.wizard.ctx) {
@@ -1194,7 +1238,7 @@ window.addEventListener('hashchange', () => render({ fromHash: true }));
 // --- Start ---
 
 if (!hasWorker) {
-  setStatus(M.TEXT.noExtension, 'needs-you');
+  setStatus(words().noExtension, 'needs-you');
   checkNowButton.disabled = true;
 } else {
   chromeApi.storage?.onChanged?.addListener((changes, area) => {

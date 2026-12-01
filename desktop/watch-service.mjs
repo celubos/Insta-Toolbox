@@ -5,14 +5,16 @@
 //   Electron's session.fetch;
 // - the store is JSON files in <userData>/watch-desktop, written atomically;
 // - a timer runs a check every minute while the app runs;
-// - alerts are system notifications.
-// Screens (the Watch history window) send the extension's command set.
+// - alerts are system notifications, plus the optional daily summary.
+// The Watch window (the dashboard) adds its own commands on top of these in
+// watch-dashboard.mjs.
 
 import { describeEvent } from '../extension/watch/change-engine.js';
 import { createInstagramClient, createRequestBudget } from '../extension/watch/client.js';
 import { createWatchEngine } from '../extension/watch/engine.js';
 import { describeError } from '../extension/watch/errors.js';
 import { DEFAULT_SETTINGS } from '../extension/watch/scheduler.js';
+import { buildSnapshot } from '../extension/watch/snapshot.js';
 import { createWatchStore } from '../extension/watch/store.js';
 import { createJsonKv } from './json-kv.mjs';
 import { tagWatchRequestHeaders } from './watch-window.mjs';
@@ -23,10 +25,10 @@ export const FIRST_TICK_DELAY_MS = 5_000;
 export const WATCH_COMMANDS = Object.freeze([
   'snapshot', 'checkNow', 'addPerson', 'removePerson', 'updateSettings', 'completeSetup', 'markSeen', 'pause', 'resume',
 ]);
+// When the last daily summary went out (a plain number, outside the store's documents).
+export const SUMMARY_KEY = `watch5:${STORE_NAMESPACE}-host:summaryAt`;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-const SNAPSHOT_EVENTS = 300;
-const SNAPSHOT_LOG = 200;
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -88,47 +90,36 @@ export function desktopStatusText(meta, { now = Date.now(), paused = false } = {
   }
 }
 
-// Everything the Watch screen needs in one answer (the extension's shape).
+// Everything the Watch screen needs in one answer: the shared snapshot every
+// host draws from, plus whether checks are paused.
 export async function buildDesktopSnapshot(store, { now = Date.now(), paused = false } = {}) {
-  const [meta, events, log, lists, dm] = await Promise.all([
-    store.read('meta'), store.read('events'), store.read('log'), store.read('lists'), store.read('dm'),
-  ]);
-  const directory = {};
-  if (meta.owner) {
-    for (const list of ['followers', 'following']) {
-      const members = lists[`${meta.owner.id}:${list}`]?.baseline?.members || {};
-      for (const [id, member] of Object.entries(members)) {
-        directory[id] = { ...(directory[id] || { id, username: member.u }), [list]: true };
-      }
-    }
-  }
-  const people = [
-    ...(meta.owner ? [{ ...meta.owner, isOwner: true }] : []),
-    ...meta.people.map((person) => ({ ...person, isOwner: false })),
-  ].map((person) => ({
-    ...person,
-    status: meta.personStatus[person.id] || null,
-    counts: Object.fromEntries(['followers', 'following'].map((list) => [
-      list, Object.keys(lists[`${person.id}:${list}`]?.baseline?.members || {}).length || null,
-    ])),
-  }));
-  const threads = Object.entries(dm.threads || {}).map(([fbid, thread]) => ({
-    fbid, isGroup: thread.isGroup, users: thread.users, messages: Object.keys(thread.messages || {}).length,
-  }));
+  const snapshot = await buildSnapshot(store, { now });
   return {
-    meta: {
-      ...meta,
-      queries: Object.fromEntries(Object.entries(meta.queries || {}).map(([name, value]) => [name, { learnedAt: value.learnedAt, source: value.source }])),
-    },
-    people,
-    events: events.items.slice(-SNAPSHOT_EVENTS).map((event) => ({ ...event, text: describeEvent(event) })),
-    totalEvents: events.items.length,
-    log: log.entries.slice(-SNAPSHOT_LOG),
-    directory: Object.values(directory).sort((a, b) => a.username.localeCompare(b.username)),
-    threads,
-    statusText: desktopStatusText(meta, { now, paused }),
+    ...snapshot,
+    statusText: paused ? desktopStatusText(snapshot.meta, { now, paused }) : snapshot.statusText,
     paused,
   };
+}
+
+// The daily summary is due once the summary hour has passed since the last
+// one. With no record yet nothing is due (the first run only starts the clock).
+export function summaryDue({ alerts, lastAt, now }) {
+  if (!alerts?.dailySummary || !Number.isFinite(lastAt) || lastAt <= 0) return false;
+  const hour = Number.isInteger(alerts.summaryHour) && alerts.summaryHour >= 0 && alerts.summaryHour <= 23 ? alerts.summaryHour : 20;
+  const slot = new Date(now);
+  slot.setHours(hour, 0, 0, 0);
+  if (slot.getTime() > now) slot.setDate(slot.getDate() - 1);
+  return lastAt < slot.getTime();
+}
+
+// The words of the daily summary, as the extension writes them.
+export function summaryMessage(items, now) {
+  const since = now - DAY;
+  const recent = (items || []).filter((event) => event.at >= since && event.status !== 'dropped');
+  const body = recent.length
+    ? recent.slice(-4).map((event) => describeEvent(event)).join('\n') + (recent.length > 4 ? `\n+${recent.length - 4} more` : '')
+    : 'No changes in the last 24 hours.';
+  return { title: `Watch: ${recent.length} change${recent.length === 1 ? '' : 's'} today`, body };
 }
 
 // System notifications for new changes, following the Watch alert settings.
@@ -163,6 +154,8 @@ export function createWatchService({
   onChange = () => {},
   onPausedChange = () => {},
   onAlertClick = () => {},
+  // Runs after each engine run (the Watch window keeps media copies here).
+  afterTick = async () => {},
   log = (text) => console.error(text),
   kv = createJsonKv({ dir: dataDir }),
 }) {
@@ -184,6 +177,29 @@ export function createWatchService({
   let lastPrune = 0;
   store.subscribe((docs) => { try { onChange(docs); } catch { /* a screen never breaks a save */ } });
 
+  // One notification a day with the last 24 hours, at the hour the user chose.
+  async function sendDailySummary() {
+    if (!Notification?.isSupported?.()) return false;
+    const lastAt = Number(await kv.get(SUMMARY_KEY)) || 0;
+    if (!lastAt) {
+      await kv.set(SUMMARY_KEY, now());
+      return false;
+    }
+    const meta = await store.read('meta');
+    if (!summaryDue({ alerts: meta.settings.alerts, lastAt, now: now() })) return false;
+    await kv.set(SUMMARY_KEY, now());
+    const { title, body } = summaryMessage((await store.read('events')).items, now());
+    const note = new Notification({ title, body, silent: !meta.settings.alerts.sound });
+    note.on?.('click', () => onAlertClick(null));
+    note.show();
+    return true;
+  }
+
+  async function followUp(signal) {
+    try { await sendDailySummary(); } catch (error) { log(`Watch summary failed: ${error?.message || error}`); }
+    try { await afterTick({ signal }); } catch (error) { log(`Watch follow-up failed: ${error?.message || error}`); }
+  }
+
   // One engine run. `force` runs it even while paused (Check now).
   function tick({ force = false } = {}) {
     if (!started || (isPaused && !force)) return Promise.resolve({ skipped: isPaused ? 'paused' : 'stopped' });
@@ -197,7 +213,10 @@ export function createWatchService({
           lastPrune = now();
           await store.prune({ at: now() });
         }
-        return await engine.tick({ maxJobs: 6, maxMs: 4 * MINUTE, signal: controller.signal });
+        const { signal } = controller;
+        const result = await engine.tick({ maxJobs: 6, maxMs: 4 * MINUTE, signal });
+        if (!signal.aborted) await followUp(signal);
+        return result;
       } catch (error) {
         log(`Watch check failed: ${error?.message || error}`);
         return { error: String(error?.message || error) };

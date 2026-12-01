@@ -1,10 +1,15 @@
-// Wires the desktop Watch pieces into the app: the Watch menu, the Watch
-// history window and its IPC, the Instagram window, the tray, the Watch
-// engine (only when "Run Watch in this app" is on), open at login, and the
-// Chrome mirror registration.
+// Wires desktop Watch into the app. Watch is the app's home:
+// - the Watch window (the dashboard, watch-dashboard.mjs) and its IPC;
+// - the Watch engine, running in the main process every minute;
+// - the Instagram window you sign in with;
+// - the tray (the app keeps running there once setup is done), the app menu
+//   and Start with Windows (open at login, started hidden in the tray);
+// - in-app updates from GitHub releases (packaged app only);
+// - the older Watch history window and the Chrome mirror registration, kept
+//   for the extension but no longer in any menu.
 //
-// The main window is not touched: it keeps its own session rules, and when
-// Watch is off nothing here creates a session, a timer or a tray icon.
+// The classic workspace window (main.mjs) keeps its own session rules; this
+// module only opens it on request.
 
 import { execFile as execFileCallback } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,11 +20,18 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createAppSettings } from './app-settings.mjs';
+import { createJsonKv } from './json-kv.mjs';
 import {
   inspectNativeHost, normalizeExtensionIds, planNativeHost, registerNativeHost, unregisterNativeHost,
 } from './native-host-registration.mjs';
+import {
+  CHANGED_CHANNEL, MESSAGE_CHANNEL, WATCH_PAGE_URL, createDashboardCommands, createWatchWindow, handleDashboardMessage,
+  isFromWatchPage, isWatchPageUrl, loginItemLabel, trayTemplate,
+} from './watch-dashboard.mjs';
+import { createMediaKeeper } from './watch-media.mjs';
 import { createMirrorReader, matchesQuery, validateEvent } from './watch-mirror.mjs';
 import { DESKTOP_WATCH_DIRECTORY, MIRROR_DIRECTORY } from './watch-paths.mjs';
+import { createUpdater, loadAutoUpdater } from './watch-updater.mjs';
 import {
   INSTAGRAM_PARTITION, allowInstagramNavigation, configureInstagramSession, createHistoryWindow,
   createInstagramWindow, isHistoryPageUrl,
@@ -35,6 +47,8 @@ export const ENGINE_COMMANDS = Object.freeze([
 export const DESKTOP_COMMANDS = Object.freeze(['setWatchEnabled', 'setOpenAtLogin', 'registerMirror', 'unregisterMirror', 'openInstagram']);
 const HISTORY_LIMIT = 2_000;
 const CHANGE_DEBOUNCE_MS = 300;
+const DAY = 24 * 60 * 60_000;
+const WATCH_BACKGROUND = Object.freeze({ light: '#f6f6f7', dark: '#0f1013' });
 
 // Chrome mirror events and this app's own Watch feed, newest first.
 export function mergeHistory({ mirrorEvents = [], appEvents = [], query = '', limit = HISTORY_LIMIT }) {
@@ -59,37 +73,68 @@ export function historyOptions(raw) {
   return { query, limit };
 }
 
+// Start with Windows / Open at login. Windows starts the app with LOGIN_FLAG,
+// so it opens hidden in the tray; an unpackaged run also needs the app folder.
+// macOS login items carry no arguments, so it asks to open hidden instead.
+export function loginItemOptions({ openAtLogin, platform, isPackaged, appRoot }) {
+  const enabled = openAtLogin === true;
+  if (platform === 'win32') return { openAtLogin: enabled, args: isPackaged ? [LOGIN_FLAG] : [appRoot, LOGIN_FLAG] };
+  if (platform === 'darwin') return { openAtLogin: enabled, openAsHidden: true };
+  return { openAtLogin: enabled };
+}
+
+// Was this run started by the login item?
+export function wasOpenedAtLogin({ argv = [], platform, loginItemSettings = null }) {
+  if (argv.includes(LOGIN_FLAG)) return true;
+  return platform === 'darwin' && loginItemSettings?.wasOpenedAtLogin === true;
+}
+
 export async function installWatchDesktop({
   electron,
   userDataRoot,
   appRoot,
   iconPath,
+  // The classic workspace window.
   openMainWindow = () => {},
+  // Loads a window with the app's startup recovery: (window, url) => Promise.
+  loadWindow = null,
   platform = process.platform,
   homedir = os.homedir(),
   argv = process.argv,
   fs = nodeFs,
   execFile = promisify(execFileCallback),
+  loadUpdater = loadAutoUpdater,
   log = (text) => console.error(text),
 }) {
-  const { app, BrowserWindow, Menu, MenuItem, Tray, nativeImage, Notification, ipcMain, session, shell } = electron;
+  const {
+    app, BrowserWindow, Menu, MenuItem, Tray, nativeImage, nativeTheme, Notification, ipcMain, session, shell,
+  } = electron;
   const settings = createAppSettings({ userDataRoot, fs });
   let current = await settings.read();
   const mirrorDir = path.join(userDataRoot, MIRROR_DIRECTORY);
+  const watchDataDir = path.join(userDataRoot, DESKTOP_WATCH_DIRECTORY);
   const reader = createMirrorReader({ dir: mirrorDir, fs });
   const preloadPath = path.join(appRoot, 'desktop', 'watch-history-preload.cjs');
+  const dashboardPreloadPath = path.join(appRoot, 'desktop', 'watch-dashboard-preload.cjs');
   let token = null;
   let instagramSession = null;
   let instagramWindow = null;
   let historyWindow = null;
+  let watchWindow = null;
   let folderWatcher = null;
   let changeTimer = null;
   let service = null;
+  let dashboard = null;
+  let media = null;
+  let updater = null;
+  let setupDone = false;
+  let lastMediaPrune = 0;
   let starting = null;
   let tray = null;
   let quitting = false;
   const pendingQueries = new Map();
   const learnedDocIds = new Map();
+  const logError = (error) => log(String(error?.message || error));
 
   app.on('before-quit', () => {
     quitting = true;
@@ -145,15 +190,60 @@ export async function installWatchDesktop({
     return instagramWindow;
   }
 
-  // --- Watch history window ---
+  // --- Change notices (the Watch window and the history window) ---
 
   function announceChange() {
     if (changeTimer) return;
     changeTimer = setTimeout(() => {
       changeTimer = null;
+      if (watchWindow && !watchWindow.isDestroyed()) watchWindow.webContents.send(CHANGED_CHANNEL);
       if (historyWindow && !historyWindow.isDestroyed()) historyWindow.webContents.send('watch-history:changed');
     }, CHANGE_DEBOUNCE_MS);
   }
+
+  // --- The Watch window ---
+
+  function otherVisibleWindow(except) {
+    return BrowserWindow.getAllWindows().some((window) => window !== except && !window.isDestroyed() && window.isVisible());
+  }
+
+  function openWatchWindow() {
+    if (watchWindow && !watchWindow.isDestroyed()) {
+      // A load that failed earlier left another page: load Watch again.
+      const contents = watchWindow.webContents;
+      if (!contents.isLoading() && !isWatchPageUrl(contents.getURL())) void watchWindow.loadURL(WATCH_PAGE_URL).catch(logError);
+      reveal(watchWindow);
+      return watchWindow;
+    }
+    const window = createWatchWindow({
+      BrowserWindow,
+      shell,
+      iconPath,
+      preloadPath: dashboardPreloadPath,
+      backgroundColor: nativeTheme?.shouldUseDarkColors ? WATCH_BACKGROUND.dark : WATCH_BACKGROUND.light,
+      openInstagramUrl: (url) => openInstagramWindow(url),
+      // Once set up, Watch keeps running in the tray; quit from the tray or menu.
+      hideOnClose: () => setupDone && !quitting,
+      load: loadWindow ? (target) => loadWindow(target, WATCH_PAGE_URL) : null,
+    });
+    watchWindow = window;
+    window.on('session-end', () => { quitting = true; });
+    window.on('closed', () => {
+      if (watchWindow === window) watchWindow = null;
+      // Before setup is done there is nothing to keep running.
+      if (!setupDone && !quitting && !otherVisibleWindow(window)) app.quit();
+    });
+    return window;
+  }
+
+  ipcMain.removeHandler(MESSAGE_CHANNEL);
+  ipcMain.handle(MESSAGE_CHANNEL, async (event, message) => {
+    if (!isFromWatchPage(event, watchWindow)) return { ok: false, error: 'Not allowed.' };
+    if (!dashboard) return { ok: false, error: 'Watch is not running. Restart Insta Toolbox.' };
+    return handleDashboardMessage(message, (name, args) => dashboard.run(name, args));
+  });
+
+  // --- Watch history window (kept for the Chrome mirror; not in any menu) ---
 
   async function watchMirrorFolder() {
     try {
@@ -189,31 +279,37 @@ export async function installWatchDesktop({
     return historyWindow;
   }
 
-  // --- Watch engine, tray ---
+  // --- Tray ---
 
-  function trayTemplate() {
-    const paused = Boolean(service?.paused);
-    return [
-      { label: 'Open Instagram window', click: () => openInstagramWindow() },
-      { label: 'Watch history', click: () => openHistoryWindow() },
-      { label: 'Open Insta Toolbox', click: () => openMainWindow() },
-      { type: 'separator' },
-      { label: 'Check now', enabled: Boolean(service), click: () => { void service?.run('checkNow').catch((error) => log(error.message)); } },
-      { label: paused ? 'Resume Watch' : 'Pause Watch', enabled: Boolean(service), click: () => { void service?.run(paused ? 'resume' : 'pause'); } },
-      { type: 'separator' },
-      { label: 'Quit Insta Toolbox', click: () => { quitting = true; app.quit(); } },
-    ];
+  function quitApp() {
+    quitting = true;
+    app.quit();
   }
 
   function refreshTray() {
     if (!tray || tray.isDestroyed()) return;
-    tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()));
+    tray.setContextMenu(Menu.buildFromTemplate(trayTemplate({
+      platform,
+      running: Boolean(service),
+      paused: Boolean(service?.paused),
+      openAtLogin: current.openAtLogin,
+      actions: {
+        openWatch: () => openWatchWindow(),
+        openInstagram: () => openInstagramWindow(),
+        checkNow: () => service?.run('checkNow').catch(logError),
+        pause: () => service?.run('pause').catch(logError),
+        resume: () => service?.run('resume').catch(logError),
+        toggleOpenAtLogin: (item) => setOpenAtLogin(item.checked).catch(logError),
+        openClassic: () => openMainWindow(),
+        quit: () => quitApp(),
+      },
+    })));
   }
 
   async function refreshTrayStatus() {
     if (!tray || tray.isDestroyed() || !service) return;
     try {
-      tray.setToolTip(`Insta Toolbox Watch\n${await service.statusText()}`.slice(0, 127));
+      tray.setToolTip(`Insta Toolbox\n${await service.statusText()}`.slice(0, 127));
     } catch { /* the tooltip is a nicety */ }
   }
 
@@ -222,9 +318,29 @@ export async function installWatchDesktop({
     const image = nativeImage.createFromPath(iconPath);
     const size = platform === 'darwin' ? 18 : 16;
     tray = new Tray(image.isEmpty() ? image : image.resize({ width: size, height: size, quality: 'best' }));
-    tray.setToolTip('Insta Toolbox Watch');
-    if (platform !== 'darwin') tray.on('click', () => openHistoryWindow());
+    tray.setToolTip('Insta Toolbox');
+    if (platform !== 'darwin') tray.on('click', () => openWatchWindow());
     refreshTray();
+    void refreshTrayStatus();
+  }
+
+  // --- Watch engine ---
+
+  async function refreshSetupDone() {
+    if (!service) return;
+    try {
+      setupDone = (await service.store.read('meta')).setupDone === true;
+    } catch { /* keep the last known value */ }
+  }
+
+  // After each engine run: save media copies, and once a day drop old ones.
+  async function afterTick() {
+    if (!media || !service) return;
+    await media.keepPending();
+    if (Date.now() - lastMediaPrune < DAY) return;
+    lastMediaPrune = Date.now();
+    const { retention } = (await service.store.read('meta')).settings;
+    await media.prune({ feedDays: retention?.feedDays });
   }
 
   async function startWatch() {
@@ -237,21 +353,45 @@ export async function installWatchDesktop({
       const created = createWatchService({
         session: ses,
         token,
-        dataDir: path.join(userDataRoot, DESKTOP_WATCH_DIRECTORY),
+        dataDir: watchDataDir,
         Notification,
         paused: current.watchPaused,
         onChange: (docs) => {
           announceChange();
-          if (docs.includes('tick') || docs.includes('paused')) void refreshTrayStatus();
+          if (docs.includes('meta')) void refreshSetupDone();
+          if (docs.includes('tick') || docs.includes('paused') || docs.includes('meta')) void refreshTrayStatus();
         },
         onPausedChange: (value) => {
-          void settings.update({ watchPaused: value }).then((next) => { current = next; }, (error) => log(error.message));
+          void settings.update({ watchPaused: value }).then((next) => { current = next; }, logError);
           refreshTray();
         },
-        onAlertClick: () => openHistoryWindow(),
+        onAlertClick: () => openWatchWindow(),
+        afterTick,
         log,
       });
+      media = createMediaKeeper({
+        kv: createJsonKv({ dir: path.join(watchDataDir, 'media'), fs }),
+        store: created.store,
+        fetchImpl: (url, init) => ses.fetch(url, init),
+        nativeImage,
+      });
+      dashboard = createDashboardCommands({
+        service: created,
+        platform,
+        readOpenAtLogin: async () => current.openAtLogin,
+        setOpenAtLogin: (enabled) => setOpenAtLogin(enabled),
+        openInstagram: () => openInstagramWindow(),
+        beep: () => shell.beep(),
+        updater,
+        media,
+      });
       service = created;
+      await refreshSetupDone();
+      try {
+        updater?.setAutoInstall((await created.store.read('meta')).settings.updateCheck !== false);
+      } catch (error) {
+        logError(error);
+      }
       for (const query of pendingQueries.values()) learn(query);
       pendingQueries.clear();
       created.start();
@@ -268,28 +408,48 @@ export async function installWatchDesktop({
   function stopWatch() {
     service?.stop();
     service = null;
+    dashboard = null;
+    media = null;
     if (tray && !tray.isDestroyed()) tray.destroy();
     tray = null;
   }
 
-  // --- Settings: Watch on/off, open at login ---
+  // --- Updates (packaged app only) ---
 
-  function loginItemOptions(openAtLogin) {
-    const args = app.isPackaged ? [LOGIN_FLAG] : [appRoot, LOGIN_FLAG];
-    return { openAtLogin, ...(platform === 'win32' ? { args } : {}) };
+  async function createAppUpdater() {
+    if (!app.isPackaged) return null;
+    try {
+      const autoUpdater = await loadUpdater();
+      if (!autoUpdater) return null;
+      return createUpdater({
+        autoUpdater,
+        version: app.getVersion(),
+        platform,
+        Notification,
+        onChange: () => announceChange(),
+        onNotificationClick: () => openWatchWindow(),
+        beforeInstall: () => {
+          quitting = true;
+          service?.stop();
+        },
+        log,
+      });
+    } catch (error) {
+      log(`Insta Toolbox updates are unavailable: ${error?.message || error}`);
+      return null;
+    }
   }
+
+  // --- Settings: Watch on/off, open at login ---
 
   function syncMenu() {
     const menu = Menu.getApplicationMenu();
-    const enabled = menu?.getMenuItemById('watch-enabled');
-    if (enabled) enabled.checked = current.watchEnabled;
     const login = menu?.getMenuItemById('watch-open-at-login');
     if (login) login.checked = current.openAtLogin;
   }
 
   async function setWatchEnabled(enabled) {
     current = await settings.update({ watchEnabled: enabled });
-    syncMenu();
     if (enabled) {
       await startWatch();
       openInstagramWindow();
@@ -300,9 +460,10 @@ export async function installWatchDesktop({
   }
 
   async function setOpenAtLogin(enabled) {
-    current = await settings.update({ openAtLogin: enabled });
-    app.setLoginItemSettings(loginItemOptions(enabled));
+    current = await settings.update({ openAtLogin: enabled === true });
+    app.setLoginItemSettings(loginItemOptions({ openAtLogin: current.openAtLogin, platform, isPackaged: app.isPackaged, appRoot }));
     syncMenu();
+    refreshTray();
     announceChange();
   }
 
@@ -408,23 +569,19 @@ export async function installWatchDesktop({
       label: 'Watch',
       id: 'watch-menu',
       submenu: [
-        { label: 'Watch history', id: 'watch-history', accelerator: 'CmdOrCtrl+Shift+H', click: () => openHistoryWindow() },
+        { label: 'Open Watch', id: 'watch-open', click: () => openWatchWindow() },
         { label: 'Instagram window', id: 'watch-instagram', click: () => openInstagramWindow() },
+        { label: 'Classic workspace', id: 'watch-classic', click: () => openMainWindow() },
         { type: 'separator' },
         {
-          label: 'Run Watch in this app',
-          id: 'watch-enabled',
-          type: 'checkbox',
-          checked: current.watchEnabled,
-          click: (item) => { void setWatchEnabled(item.checked).catch((error) => log(error.message)); },
-        },
-        {
-          label: 'Open at login',
+          label: loginItemLabel(platform),
           id: 'watch-open-at-login',
           type: 'checkbox',
           checked: current.openAtLogin,
-          click: (item) => { void setOpenAtLogin(item.checked).catch((error) => log(error.message)); },
+          click: (item) => { void setOpenAtLogin(item.checked).catch(logError); },
         },
+        { type: 'separator' },
+        { label: 'Quit Insta Toolbox', id: 'watch-quit', click: () => quitApp() },
       ],
     });
     const menu = Menu.getApplicationMenu();
@@ -443,27 +600,33 @@ export async function installWatchDesktop({
   installMenu();
   if (current.openAtLogin) {
     try {
-      app.setLoginItemSettings(loginItemOptions(true));
+      app.setLoginItemSettings(loginItemOptions({ openAtLogin: true, platform, isPackaged: app.isPackaged, appRoot }));
     } catch (error) {
       log(`Open at login could not be refreshed: ${error.message}`);
     }
   }
   void refreshMirrorRegistration();
-  // Windows passes LOGIN_FLAG from the login item; macOS login items carry no
-  // arguments, so there the app opens its main window at sign-in.
-  const openedAtLogin = argv.includes(LOGIN_FLAG);
-  if (current.watchEnabled) {
-    try {
-      await startWatch();
-    } catch (error) {
-      log(`Watch could not start: ${error.message}`);
-    }
+  let loginItemSettings = null;
+  try {
+    loginItemSettings = platform === 'darwin' ? app.getLoginItemSettings() : null;
+  } catch { /* only a hint */ }
+  const openedAtLogin = wasOpenedAtLogin({ argv, platform, loginItemSettings });
+  updater = await createAppUpdater();
+  // Watch is the app's home, so it always runs.
+  try {
+    await startWatch();
+  } catch (error) {
+    log(`Watch could not start: ${error.message}`);
   }
+  updater?.start();
 
   return Object.freeze({
-    // Started at login with Watch on: stay in the tray, no main window.
-    startHidden: openedAtLogin && Boolean(service),
-    keepsAppRunning: () => Boolean(service) && !quitting,
+    // Watch could not start: the app falls back to the classic workspace.
+    get ready() { return Boolean(service); },
+    // Started at login after setup: stay in the tray, no window.
+    startHidden: openedAtLogin && Boolean(service) && setupDone,
+    keepsAppRunning: () => Boolean(service) && setupDone && !quitting,
+    openWatchWindow,
     openHistoryWindow,
     openInstagramWindow,
   });

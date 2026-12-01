@@ -843,7 +843,8 @@ main:focus { outline: none; }
   .tab { padding: 0 10px; }
 }
 
-/* New version available (unpacked extensions do not update themselves). */
+/* New version available (unpacked extensions do not update themselves; the
+   desktop app installs its update on restart, or links to GitHub). */
 .update {
   max-width: var(--page);
   margin: var(--space-4) auto 0;
@@ -855,5 +856,6 @@ main:focus { outline: none; }
 .update-title { margin: 0 0 var(--space-1); font-size: 15px; }
 .update-steps { margin: 0; padding-left: 20px; }
 .update-steps a { color: var(--accent); font-weight: 600; }
+.update-actions { margin-top: var(--space-2); }
 .mono { font-family: var(--mono); font-size: 0.92em; }
 @media (max-width: 1072px) { .update { margin-left: var(--gutter); margin-right: var(--gutter); } }

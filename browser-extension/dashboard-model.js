@@ -77,6 +77,124 @@ export const WIZARD_STEPS = Object.freeze([
   { id: 'desktop', title: 'Desktop app', intro: 'Watch can send each change to the Insta Toolbox desktop app too. This is optional.' },
 ]);
 
+// --- Hosts: the extension's worker, or the Insta Toolbox desktop app ---
+//
+// The desktop app loads this same page in its Watch window. Its steps and
+// words differ where the extension talks about Chrome: setup signs in
+// through the app's own Instagram window, "After Chrome closes" becomes
+// Start with Windows (Open at login on macOS), the desktop mirror step is
+// gone, and updates install themselves.
+
+export const HOST_KINDS = Object.freeze(['extension', 'desktop']);
+
+export function hostKind(value) {
+  return value === 'desktop' ? 'desktop' : 'extension';
+}
+
+const isMac = (platform) => platform === 'darwin';
+
+export function loginItemTitle(platform) {
+  return isMac(platform) ? 'Open at login' : 'Start with Windows';
+}
+
+function desktopBackgroundHint(platform) {
+  const tray = isMac(platform) ? 'menu bar' : 'tray';
+  return `Insta Toolbox starts in the ${tray} when you sign in, so Watch keeps checking. Closing the window keeps it running in the ${tray}.`;
+}
+
+export function wizardStepsFor(kind = 'extension', platform = '') {
+  if (hostKind(kind) !== 'desktop') return WIZARD_STEPS;
+  return Object.freeze(WIZARD_STEPS.filter((step) => step.id !== 'desktop').map((step) => {
+    if (step.id === 'account') {
+      return Object.freeze({ ...step, intro: 'Watch reads Instagram as the account signed in to the app\'s Instagram window.' });
+    }
+    if (step.id === 'background') {
+      return Object.freeze({
+        ...step,
+        title: loginItemTitle(platform),
+        intro: 'Watch checks while Insta Toolbox is running, even with its window closed.',
+      });
+    }
+    return step;
+  }));
+}
+
+// The words that differ by host, over the shared TEXT.
+export function hostText(kind = 'extension', platform = '') {
+  if (hostKind(kind) !== 'desktop') return TEXT;
+  // The extension's permission and mirror words have no place in the app.
+  const { desktopDenied: _denied, desktopNeedsApp: _needsApp, ...shared } = TEXT;
+  return Object.freeze({
+    ...shared,
+    noOwner: 'Sign in to Instagram in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.',
+    dmNotReady: 'DM tracking starts after you open your Instagram inbox once in the Instagram window.',
+    mediaDenied: 'Photos from Instagram could not be saved, so Watch keeps text only.',
+    backgroundDenied: `Insta Toolbox could not turn on ${loginItemTitle(platform)}.`,
+    backgroundHint: desktopBackgroundHint(platform),
+    noExtension: 'Watch is not running. Restart Insta Toolbox.',
+    exportSaved: 'Export ready. Choose where to save it.',
+    logSaved: 'Log ready. Choose where to save it.',
+  });
+}
+
+// The "Start with Windows" or "After Chrome closes" control.
+export function backgroundSetting(kind = 'extension', platform = '') {
+  if (hostKind(kind) === 'desktop') {
+    const label = `${loginItemTitle(platform)} (in the ${isMac(platform) ? 'menu bar' : 'tray'})`;
+    return { title: loginItemTitle(platform), label, hint: desktopBackgroundHint(platform) };
+  }
+  return { title: 'After Chrome closes', label: 'Keep checking after Chrome closes', hint: TEXT.backgroundHint };
+}
+
+export function updateSetting(kind = 'extension', platform = '') {
+  if (hostKind(kind) !== 'desktop') {
+    return { label: 'Check for a new version once a day', hint: 'Asks GitHub for the latest release number. Nothing about you or your account is sent.' };
+  }
+  // Unsigned macOS builds cannot install updates themselves.
+  if (isMac(platform)) {
+    return { label: 'Check for updates', hint: 'Asks GitHub for the latest release when Insta Toolbox starts and every 6 hours, and tells you when one is out. Nothing about you or your account is sent.' };
+  }
+  return {
+    label: 'Install updates automatically',
+    hint: 'Insta Toolbox checks GitHub when it starts and every 6 hours, downloads a new version in the background and installs it when you restart. Nothing about you or your account is sent.',
+  };
+}
+
+export function alertOptionsFor(kind = 'extension', platform = '') {
+  if (hostKind(kind) !== 'desktop') return ALERT_OPTIONS;
+  // The app has no toolbar badge; the window title and the tray show the count.
+  return Object.freeze(ALERT_OPTIONS.filter((option) => option.key !== 'badge').map((option) => (
+    option.key === 'notification' && isMac(platform) ? Object.freeze({ ...option, label: 'Notification' }) : option
+  )));
+}
+
+export function keepOptionsFor(kind = 'extension') {
+  if (hostKind(kind) !== 'desktop') return KEEP_OPTIONS;
+  // The app keeps photo copies; videos keep their text and a record.
+  return Object.freeze(KEEP_OPTIONS.map((option) => (
+    option.value === 'media' ? Object.freeze({ ...option, hint: 'Text, plus a full copy of photos. Uses the most space.' }) : option
+  )));
+}
+
+// What the update banner shows. The extension explains how to update by
+// hand; the desktop app says when an update is ready to install, or, where
+// it cannot install one itself, links to the release on GitHub.
+export function updateBanner(update, kind = 'extension') {
+  if (!update || typeof update !== 'object') return { show: false };
+  const href = /^https:\/\/github\.com\//.test(String(update.download || '')) ? update.download : null;
+  if (hostKind(kind) !== 'desktop') {
+    if (!update.available) return { show: false };
+    return { show: true, mode: 'steps', title: `Insta Toolbox ${update.latest} is available (you have ${update.version}).`, href };
+  }
+  const latest = /^\d+\.\d+\.\d+$/.test(String(update.latest || '')) ? update.latest : '';
+  if (update.ready && latest) {
+    return { show: true, mode: 'restart', title: `Insta Toolbox ${latest} is ready — it installs when you restart.` };
+  }
+  // Still downloading in the background: nothing to do yet.
+  if (!update.available || !latest || !href) return { show: false };
+  return { show: true, mode: 'link', title: `Insta Toolbox ${latest} is available (you have ${update.version}).`, href };
+}
+
 export const FEED_FILTERS = Object.freeze([
   { id: 'all', label: 'All' },
   { id: 'you', label: 'You' },
@@ -113,6 +231,8 @@ export const TEXT = Object.freeze({
   importHint: 'Use the file from Friend Watch\'s "Download changes" button.',
   notJson: 'That file is not a JSON file.',
   clearHint: 'This deletes every change, list and setting Watch has saved. It can\'t be undone.',
+  exportSaved: 'Export saved to your downloads.',
+  logSaved: 'Log saved to your downloads.',
 });
 
 // --- Small helpers ---
@@ -575,9 +695,15 @@ export function mergeSettings(settings, patch) {
 
 // --- Setup wizard ---
 
-export function wizardDraft(settings = {}) {
+// `kind` and `setupDone` pick the host's defaults: in the desktop app, Start
+// with Windows is on for a first setup, and there is no desktop mirror.
+export function wizardDraft(settings = {}, { kind = 'extension', setupDone = false } = {}) {
   const retention = settings.retention || {};
   const choice = retentionChoice(retention);
+  if (hostKind(kind) === 'desktop') {
+    const { desktopMirror: _mirror, ...draft } = wizardDraft(settings);
+    return { ...draft, runWhenChromeClosed: setupDone ? settings.runWhenChromeClosed === true : true };
+  }
   return {
     cadence: CADENCES.includes(settings.cadence) ? settings.cadence : 'adaptive',
     fixedMinutes: FIXED_MINUTES.includes(settings.fixedMinutes) ? settings.fixedMinutes : 30,
@@ -635,9 +761,10 @@ export function validateWizardStep(stepId, draft = {}, context = {}) {
   }
 }
 
-// The first step that does not pass, or { ok: true }.
+// The first step that does not pass, or { ok: true }. `context.kind` and
+// `context.platform` pick the host's steps.
 export function validateWizard(draft, context = {}) {
-  for (const [index, step] of WIZARD_STEPS.entries()) {
+  for (const [index, step] of wizardStepsFor(context.kind, context.platform).entries()) {
     const result = validateWizardStep(step.id, draft, context);
     if (!result.ok) return { ok: false, step: index, message: result.message };
   }
