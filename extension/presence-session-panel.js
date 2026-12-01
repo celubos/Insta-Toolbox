@@ -1,4 +1,4 @@
-import { PRESENCE_ACTION_LABELS, normalizePresenceSessionOptions } from './presence-session.js';
+import { PRESENCE_ACTION_LABELS, PRESENCE_PACES, normalizePresenceSessionOptions } from './presence-session.js';
 import { createPresenceActivityLog } from './presence-activity-log.js';
 
 const ACTIONS = Object.freeze([
@@ -9,7 +9,23 @@ const ACTIONS = Object.freeze([
   ['acceptRequests', 'Accept incoming requests'],
 ]);
 
+// What each activity's counter says on the Live Like Me dashboard.
+const COUNTER_LABELS = Object.freeze({
+  viewStories: 'Stories viewed',
+  reactStories: 'Stories liked',
+  likePosts: 'Posts liked',
+  followPeople: 'Follows',
+  acceptRequests: 'Requests accepted',
+});
+const PACE_HINTS = Object.freeze({ normal: '2–5 s apart', relaxed: '6–15 s apart', slow: '15–45 s apart' });
+
 const clean = (value) => String(value ?? '').trim();
+const remaining = (ms) => {
+  const minutes = Math.max(0, Math.ceil(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+};
 const durationLabelFor = minutes => minutes % 60 === 0
   ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`;
 
@@ -73,15 +89,61 @@ export function mountPresenceSessionPanel({
     .presence-session .presence-log>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:700;-webkit-text-fill-color:currentColor}
     .presence-session .presence-log-body{display:grid;gap:12px;padding-top:8px}
     .presence-session .presence-log-empty{font-size:12px;color:var(--insta-toolbox-muted,var(--insta-toolbox-text))}
+    .presence-session .presence-hero{display:grid;gap:4px}
+    .presence-session .presence-hero p{color:var(--insta-toolbox-text-muted,#687068);font-size:12px;line-height:1.45}
+    .presence-session .presence-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--insta-toolbox-line);border-radius:12px;background:var(--insta-toolbox-bg-sunken)}
+    .presence-session .presence-modes button{min-height:44px;border:0;border-radius:9px;background:transparent;color:var(--insta-toolbox-text-muted,#687068);font:inherit;font-size:13px;font-weight:750}
+    .presence-session .presence-modes button[aria-checked="true"]{background:var(--insta-toolbox-bg-raised,#fff);color:var(--insta-toolbox-text);box-shadow:0 1px 3px color-mix(in srgb,var(--insta-toolbox-text) 22%,transparent)}
+    .presence-session .presence-modes button:disabled{opacity:.55}
+    .presence-session .presence-option:has(input:checked){border-color:var(--insta-toolbox-accent);background:color-mix(in srgb,var(--insta-toolbox-accent) 12%,var(--insta-toolbox-bg-sunken))}
+    .presence-session .presence-section-label{font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--insta-toolbox-text-muted,#687068)}
+    .presence-session .presence-dashboard{display:grid;gap:10px;padding:12px;border:1px solid var(--insta-toolbox-line);border-radius:12px;background:var(--insta-toolbox-bg-sunken)}
+    .presence-session .presence-clock{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--insta-toolbox-text-muted,#687068)}
+    .presence-session .presence-clock strong{color:var(--insta-toolbox-text);font-size:13px}
+    .presence-session .presence-bar{height:6px;border-radius:999px;background:color-mix(in srgb,var(--insta-toolbox-text) 12%,transparent);overflow:hidden}
+    .presence-session .presence-bar span{display:block;height:100%;width:0;border-radius:inherit;background:var(--insta-toolbox-accent);transition:width .6s ease}
+    .presence-session .presence-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px}
+    .presence-session .presence-counter{display:grid;gap:2px;padding:8px;border-radius:9px;background:var(--insta-toolbox-bg-raised,#fff)}
+    .presence-session .presence-counter strong{font-size:20px;line-height:1.1}
+    .presence-session .presence-counter span{font-size:11px;color:var(--insta-toolbox-text-muted,#687068)}
     .presence-session [hidden]{display:none!important}
     .presence-session :focus-visible{outline:2px solid var(--insta-toolbox-accent,Highlight);outline-offset:2px}
     @container (max-width:340px){.presence-session .presence-options,.presence-session .presence-run-grid,.presence-session .presence-live-options{grid-template-columns:1fr}.presence-session .presence-option:last-child:nth-child(odd){grid-column:auto}}
     @media(max-width:600px){.presence-session .presence-options,.presence-session .presence-run-grid,.presence-session .presence-live-options{grid-template-columns:1fr}.presence-session .presence-option:last-child:nth-child(odd){grid-column:auto}}
     @media(forced-colors:active){.presence-session .presence-option,.presence-session .presence-limit input,.presence-session .presence-limit select,.presence-session .presence-status{border:1px solid CanvasText}.presence-session .presence-log>summary{color:LinkText;-webkit-text-fill-color:LinkText}.presence-session :focus-visible{outline-color:Highlight}}
   `);
-  const heading = create('h2', 'Browse and interact');
+  const hero = create('header', null, 'presence-hero');
+  const heading = create('h2', 'Live Like Me');
   heading.id = 'insta-toolbox-presence-title';
-  const intro = create('p', 'Choose the activities for this session.', 'lead');
+  const intro = create('p', 'Pick what to do and for how long. Live Like Me keeps browsing at a natural pace in this tab until the time is up.', 'lead');
+  hero.append(heading, intro);
+  // Run style: Live Like Me first; a quick fixed-size session second. The
+  // select stays the single source of truth for the choice.
+  const modeSwitch = create('div', null, 'presence-modes');
+  modeSwitch.setAttribute('role', 'radiogroup');
+  modeSwitch.setAttribute('aria-label', 'Run style');
+  const modeButtons = new Map();
+  for (const [value, label] of [['live', 'Live Like Me'], ['session', 'Quick session']]) {
+    const choice = create('button', label);
+    choice.type = 'button';
+    choice.setAttribute('role', 'radio');
+    choice.setAttribute('data-presence-mode-choice', value);
+    modeButtons.set(value, choice);
+    modeSwitch.append(choice);
+  }
+  const modeLabel = create('label', 'Run style', 'presence-limit');
+  const mode = create('select');
+  mode.setAttribute('data-presence-mode', '');
+  const liveOption = create('option', 'Live Like Me');
+  liveOption.value = 'live';
+  const sessionOption = create('option', 'Quick session');
+  sessionOption.value = 'session';
+  mode.append(liveOption, sessionOption);
+  modeLabel.append(mode);
+  modeLabel.hidden = true;
+  const modeHelp = create('p', '', 'lead');
+  modeHelp.setAttribute('data-presence-mode-help', '');
+  const activitiesLabel = create('p', 'What to do', 'presence-section-label');
   const options = create('div', null, 'presence-options');
   const controls = new Map();
   for (const [key, label] of ACTIONS) {
@@ -94,17 +156,6 @@ export function mountPresenceSessionPanel({
     options.append(wrapper);
   }
   const runGrid = create('div', null, 'presence-run-grid');
-  const modeLabel = create('label', 'Run style', 'presence-limit');
-  const mode = create('select');
-  mode.setAttribute('data-presence-mode', '');
-  const sessionOption = create('option', 'One session');
-  sessionOption.value = 'session';
-  const liveOption = create('option', 'Live like me');
-  liveOption.value = 'live';
-  mode.append(sessionOption, liveOption);
-  modeLabel.append(mode);
-  const modeHelp = create('p', '', 'lead');
-  modeHelp.setAttribute('data-presence-mode-help', '');
   const limitLabel = create('label', 'Actions this session', 'presence-limit');
   const limit = create('input');
   limit.type = 'number';
@@ -115,12 +166,24 @@ export function mountPresenceSessionPanel({
   limit.setAttribute('data-presence-limit', '');
   limitLabel.append(limit);
   const liveOptions = create('div', null, 'presence-live-options');
-  const durationLabel = create('label', 'Keep running', 'presence-limit');
+  const durationLabel = create('label', 'Run for', 'presence-limit');
   const duration = create('select');
   for (const value of [30, 60, 120, 240, 480, 720]) {
     const option = create('option', durationLabelFor(value)); option.value = String(value); duration.append(option);
   }
   durationLabel.append(duration);
+  const paceLabel = create('label', 'Pace', 'presence-limit');
+  const pace = create('select');
+  pace.setAttribute('data-presence-pace', '');
+  for (const [value, entry] of Object.entries(PRESENCE_PACES)) {
+    const option = create('option', `${entry.label} (${PACE_HINTS[value]})`); option.value = value; pace.append(option);
+  }
+  paceLabel.append(pace);
+  const hourlyLabel = create('label', null, 'presence-option');
+  const hourly = create('input');
+  hourly.type = 'checkbox';
+  hourly.setAttribute('data-presence-hourly', '');
+  hourlyLabel.append(hourly, document.createTextNode('Stay under hourly limits'));
   const breaksLabel = create('label', null, 'presence-option');
   const breaks = create('input');
   breaks.type = 'checkbox';
@@ -138,10 +201,10 @@ export function mountPresenceSessionPanel({
     const option = create('option', `${value} minutes`); option.value = String(value); quiet.append(option);
   }
   quietLabel.append(quiet);
-  liveOptions.append(durationLabel, breaksLabel, burstLabel, quietLabel);
+  liveOptions.append(durationLabel, paceLabel, hourlyLabel, breaksLabel, burstLabel, quietLabel);
   runGrid.append(modeLabel, limitLabel, liveOptions);
   const actions = create('div', null, 'presence-controls');
-  const start = create('button', 'Start', 'button primary big');
+  const start = create('button', 'Start Live Like Me', 'button primary big');
   start.type = 'button';
   start.setAttribute('data-presence-start', '');
   const pause = create('button', 'Pause', 'button quiet');
@@ -159,6 +222,23 @@ export function mountPresenceSessionPanel({
   const statusTitle = create('strong', 'Ready');
   const statusDetail = create('span', 'Nothing happens until you confirm.');
   statusBox.append(statusTitle, statusDetail);
+  // Live dashboard: time left and what each activity has done so far.
+  const dashboard = create('div', null, 'presence-dashboard');
+  dashboard.setAttribute('data-presence-dashboard', '');
+  const clockRow = create('div', null, 'presence-clock');
+  const clockLeft = create('strong', '');
+  const clockNext = create('span', '');
+  clockRow.append(clockLeft, clockNext);
+  const bar = create('div', null, 'presence-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', 'Time used');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  const barFill = create('span');
+  bar.append(barFill);
+  const counters = create('div', null, 'presence-counters');
+  dashboard.append(clockRow, bar, counters);
+  dashboard.hidden = true;
   const results = create('ul', null, 'presence-results');
   results.setAttribute('aria-label', 'Presence results');
   const logDetails = create('details', null, 'presence-log');
@@ -176,7 +256,7 @@ export function mountPresenceSessionPanel({
   logControls.append(openLog, exportLog, clearLog);
   logBody.append(logStatus, logHint, logEmpty, logRecent, logControls);
   logDetails.append(logSummary, logBody);
-  root.append(style, heading, intro, options, runGrid, modeHelp, statusBox, actions, results, logDetails);
+  root.append(style, hero, modeSwitch, modeHelp, activitiesLabel, options, runGrid, actions, statusBox, dashboard, results, logDetails);
   container.replaceChildren(root);
 
   let disposed = false;
@@ -276,6 +356,8 @@ export function mountPresenceSessionPanel({
       scheduledBreaks: breaks.checked,
       liveBurstActions: Number(burst.value),
       quietMinutes: Number(quiet.value),
+      pace: pace.value,
+      hourlyLimits: hourly.checked,
     });
   }
   function signature(options) {
@@ -290,6 +372,8 @@ export function mountPresenceSessionPanel({
     breaks.checked = options.scheduledBreaks;
     burst.value = String(options.liveBurstActions);
     quiet.value = String(options.quietMinutes);
+    pace.value = options.pace;
+    hourly.checked = options.hourlyLimits;
     const sessionActions = Number(limit.value);
     if (Number.isInteger(sessionActions) && sessionActions >= 1 && sessionActions <= 50) {
       lastSessionActions = sessionActions;
@@ -299,7 +383,7 @@ export function mountPresenceSessionPanel({
   }
   function load() {
     const source = readPreferences() || {
-      actions: { viewStories: true, likePosts: true }, maxActions: 10,
+      actions: { viewStories: true, likePosts: true }, mode: 'live', hourlyLimits: true,
     };
     const saved = normalizePresenceSessionOptions(source);
     for (const [key, input] of controls) input.checked = saved.actions[key];
@@ -318,6 +402,9 @@ export function mountPresenceSessionPanel({
     breaks.checked = saved.scheduledBreaks;
     restoreChoice(burst, saved.liveBurstActions, `${saved.liveBurstActions} actions`);
     restoreChoice(quiet, saved.quietMinutes, `${saved.quietMinutes} minutes`);
+    pace.value = saved.pace;
+    // Recommended: settings saved before 4.7.0 have no choice yet, so it starts on.
+    hourly.checked = source.hourlyLimits !== false;
   }
   function describe(snapshot) {
     const count = Number(snapshot.completed || 0);
@@ -333,6 +420,10 @@ export function mountPresenceSessionPanel({
       return ['Waiting for eligible activity', `${progress} Nothing eligible is loaded. Checking again${snapshot.nextActionAt
         ? ` at ${new Date(snapshot.nextActionAt).toLocaleTimeString()}` : ' shortly'}.${ends}`];
     }
+    if (snapshot.status === 'waiting' && snapshot.waitingReason === 'hourly-limit') {
+      return ['Pacing for hourly limits', `${progress} Every selected activity reached its hourly pace. Continuing${snapshot.nextActionAt
+        ? ` at ${time(snapshot.nextActionAt)}` : ' shortly'}.${ends}`];
+    }
     if (snapshot.status === 'waiting') return ['Presence is running', `${progress} Next action coming up.${ends}`];
     if (snapshot.status === 'quiet') return ['Scheduled break', `${progress} Continuing${snapshot.nextActionAt
       ? ` at ${time(snapshot.nextActionAt)}` : ' after this break'} in this loaded tab.${ends}`];
@@ -347,6 +438,33 @@ export function mountPresenceSessionPanel({
     if (snapshot.status === 'expired') return ['Time limit reached', `${progress} Start again to continue.`];
     return ['Needs attention', clean(snapshot.reason) || 'Check Instagram before starting again.'];
   }
+  let ticker = null;
+  function renderDashboard(snapshot, active) {
+    const started = Number(snapshot.startedAt) || 0;
+    const ends = Number(snapshot.expiresAt) || 0;
+    dashboard.hidden = snapshot.status === 'idle' || !started;
+    if (dashboard.hidden) { if (ticker) { clearInterval(ticker); ticker = null; } return; }
+    const at = now();
+    const live = snapshot.mode === 'live';
+    clockLeft.textContent = active && ends ? `${remaining(ends - at)} left` : `Ran ${remaining(Math.min(at, ends || at) - started)}`;
+    const wait = snapshot.nextActionAt && ['waiting', 'quiet'].includes(snapshot.status)
+      ? Math.max(0, Math.ceil((snapshot.nextActionAt - at) / 1000)) : null;
+    clockNext.textContent = wait === null ? (live ? `${PRESENCE_PACES[snapshot.pace]?.label || 'Normal'} pace` : '')
+      : wait >= 60 ? `Next in ${remaining(wait * 1000)}` : `Next in ${wait} s`;
+    const share = ends > started ? Math.min(100, Math.max(0, Math.round(((at - started) / (ends - started)) * 100))) : 0;
+    barFill.style && (barFill.style.width = `${share}%`);
+    bar.setAttribute('aria-valuenow', String(share));
+    const enabled = Array.isArray(snapshot.enabledActions) ? snapshot.enabledActions : [];
+    counters.replaceChildren(...enabled.map((key) => {
+      const tile = create('div', null, 'presence-counter');
+      tile.append(create('strong', String(Number(snapshot.counts?.[key] || 0))), create('span', COUNTER_LABELS[key] || PRESENCE_ACTION_LABELS[key] || key));
+      return tile;
+    }));
+    if (active && !ticker && typeof setInterval === 'function') {
+      ticker = setInterval(() => { if (!disposed) renderDashboard(session.snapshot(), true); }, 1_000);
+      ticker.unref?.();
+    } else if (!active && ticker) { clearInterval(ticker); ticker = null; }
+  }
   function render(snapshot = session.snapshot()) {
     if (disposed) return;
     refreshLog();
@@ -358,10 +476,14 @@ export function mountPresenceSessionPanel({
     runGrid.hidden = active;
     modeHelp.hidden = active;
     modeHelp.textContent = mode.value === 'live'
-      ? 'Live like me repeats only your selected activities until the time limit. It does not learn your tastes. Keep this Instagram tab open.'
-      : 'One session stops at your action limit or when no eligible activity is found. Only verified actions count toward the limit.';
+      ? 'Live Like Me repeats only your selected activities until the time is up. It does not learn your tastes. Keep this Instagram tab open.'
+      : 'A quick session stops at your action limit or when no eligible activity is found. Only verified actions count toward the limit.';
+    modeSwitch.hidden = active;
+    for (const [value, choice] of modeButtons) choice.setAttribute('aria-checked', String(mode.value === value));
+    activitiesLabel.hidden = active;
     limitLabel.hidden = mode.value === 'live';
     liveOptions.hidden = mode.value !== 'live';
+    renderDashboard(snapshot, active);
     burstLabel.hidden = !breaks.checked;
     quietLabel.hidden = !breaks.checked;
     statusBox.hidden = snapshot.status === 'idle';
@@ -369,7 +491,7 @@ export function mountPresenceSessionPanel({
     if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
     start.hidden = snapshot.status !== 'idle' && !['completed', 'stopped', 'expired', 'needs-attention'].includes(snapshot.status);
     start.disabled = confirming || busy();
-    start.textContent = historyStart ? 'Loading history…' : 'Start';
+    start.textContent = historyStart ? 'Loading history…' : mode.value === 'live' ? 'Start Live Like Me' : 'Start quick session';
     pause.hidden = snapshot.canPause !== true;
     pause.disabled = snapshot.canPause !== true;
     resume.hidden = snapshot.canResume !== true;
@@ -380,6 +502,9 @@ export function mountPresenceSessionPanel({
     for (const input of controls.values()) input.disabled = locked;
     limit.disabled = locked;
     mode.disabled = locked;
+    for (const choice of modeButtons.values()) choice.disabled = locked;
+    pace.disabled = locked;
+    hourly.disabled = locked;
     duration.disabled = locked;
     breaks.disabled = locked;
     burst.disabled = locked;
@@ -594,17 +719,21 @@ export function mountPresenceSessionPanel({
       message: options.mode === 'live'
         ? `Run Presence for up to ${durationLabelFor(options.liveDurationMinutes)} in this loaded tab.`
         : `Allow up to ${options.maxActions} action${options.maxActions === 1 ? '' : 's'} in this tab.`,
-      detail: 'Presence stops on Instagram restrictions, an account change, an uncertain result, or when you press Stop.',
+      detail: options.mode === 'live'
+        ? 'Live Like Me stops on Instagram restrictions, an account change, three unconfirmed results in a row, or when you press Stop. A single unconfirmed result is skipped.'
+        : 'Presence stops on Instagram restrictions, an account change, an uncertain result, or when you press Stop.',
       confirmLabel: 'Start Presence',
       facts: [
         { label: 'Account', value: `@${account.accountId}` },
         { label: 'Actions', value: enabled.map(([, label]) => label).join(', ') },
-        { label: 'Run style', value: options.mode === 'live' ? 'Live like me' : 'One session' },
+        { label: 'Run style', value: options.mode === 'live' ? 'Live Like Me' : 'Quick session' },
         ...(options.mode === 'session' ? [{ label: 'Maximum', value: String(options.maxActions) }] : []),
         ...(options.mode === 'live' ? [
           { label: 'Rhythm', value: options.scheduledBreaks
             ? `${options.liveBurstActions} actions, then ${options.quietMinutes} minutes quiet`
-            : 'Continuous, with normal spacing between actions' },
+            : options.pace === 'normal' ? 'Continuous, with normal spacing between actions'
+              : `Continuous, ${PRESENCE_PACES[options.pace].label.toLowerCase()} pace (${PACE_HINTS[options.pace]})` },
+          { label: 'Hourly limits', value: options.hourlyLimits ? 'On: stays under a safe pace per activity' : 'Off' },
         ] : []),
       ],
       binding: { action: 'presence', accountId: account.accountId, expiresAt,
@@ -638,7 +767,7 @@ export function mountPresenceSessionPanel({
     currentRunLog = runLog;
     runLogs.set(runLog.accountId, runLog);
     appendLog({ eventId: `${review.reviewedDigest}:started`, at: now(), kind: 'session',
-      outcome: 'started', detail: options.mode === 'live' ? 'Live like me started' : 'Presence started' }, runLog.binding);
+      outcome: 'started', detail: options.mode === 'live' ? 'Live Like Me started' : 'Presence started' }, runLog.binding);
     render(session.snapshot());
     let outcome;
     try {
@@ -677,7 +806,14 @@ export function mountPresenceSessionPanel({
   };
   for (const input of controls.values()) listen(input, 'change', saveChanges);
   listen(limit, 'change', saveChanges);
-  for (const input of [mode, duration, breaks, burst, quiet]) listen(input, 'change', saveChanges);
+  for (const input of [mode, duration, breaks, burst, quiet, pace, hourly]) listen(input, 'change', saveChanges);
+  for (const [value, choice] of modeButtons) {
+    listen(choice, 'click', () => {
+      if (choice.disabled || mode.value === value) return;
+      mode.value = value;
+      saveChanges();
+    });
+  }
   listen(openLog, 'click', () => {
     const binding = refreshLog();
     if (!binding) return;
@@ -707,6 +843,7 @@ export function mountPresenceSessionPanel({
       if (disposed) return;
       session.stop();
       disposed = true;
+      if (ticker) { clearInterval(ticker); ticker = null; }
       confirming = false;
       historyStart = null;
       unsubscribeLog?.();

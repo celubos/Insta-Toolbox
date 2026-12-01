@@ -2310,15 +2310,17 @@ async function acceptUserscriptToolbox(webContents, baseUrl) {
       claimCount: document.querySelectorAll('#insta-toolbox-userscript-claim').length,
     };
   })()`, true);
-  // Exactly the three tools, with no landing tab in front of them.
-  assert.deepEqual(initial.labels, ['Mutual Checker', 'Presence', 'DM Unsend']);
+  // Exactly the four tools, with no landing tab in front of them.
+  assert.deepEqual(initial.labels, ['Mutual Checker', 'Friend Watch', 'Presence', 'DM Unsend']);
   assert.deepEqual(initial.tabs, [
     { controls: 'insta-toolbox-panel-checker', selected: 'true', tabIndex: 0 },
+    { controls: 'insta-toolbox-panel-watch', selected: 'false', tabIndex: -1 },
     { controls: 'insta-toolbox-panel-account', selected: 'false', tabIndex: -1 },
     { controls: 'insta-toolbox-panel-messages', selected: 'false', tabIndex: -1 },
   ]);
   assert.deepEqual(initial.panels, [
     { id: 'insta-toolbox-panel-checker', labelledBy: 'insta-toolbox-tab-checker' },
+    { id: 'insta-toolbox-panel-watch', labelledBy: 'insta-toolbox-tab-watch' },
     { id: 'insta-toolbox-panel-account', labelledBy: 'insta-toolbox-tab-account' },
     { id: 'insta-toolbox-panel-messages', labelledBy: 'insta-toolbox-tab-messages' },
   ]);
@@ -2738,7 +2740,7 @@ async function acceptUserscriptToolbox(webContents, baseUrl) {
   })()`, true);
   assert.deepEqual(presenceSurface, {
     clicks: 0,
-    heading: 'Browse and interact',
+    heading: 'Live Like Me',
     startDisabled: false,
     manualDisclosure: false,
   });

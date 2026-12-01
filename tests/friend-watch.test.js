@@ -118,11 +118,13 @@ test('stored state is validated, capped and bound to the account key', () => {
   const watch = Array.from({ length: 9 }, (_, index) => ({ instagramId: String(200 + index), username: `friend_${index}` }));
   const state = normalizeWatchState({ schemaVersion: 2, accountKey: 'key-owner', owner: OWNER,
     watch: [{ instagramId: '100', username: 'owner_name' }, ...watch, { instagramId: '201', username: 'dupe' }, { instagramId: 'x', username: 'bad' }],
-    intervalHours: 7, enabled: 'yes', lists: { 'bad-key': {}, '100:followers': { ids: ['1', 'x'], names: { 1: 'Alice' }, natural: true, proven: true } },
+    intervalMinutes: 7, enabled: 'yes', lists: { 'bad-key': {}, '100:followers': { ids: ['1', 'x'], names: { 1: 'Alice' }, natural: true, proven: true } },
     pending: { '100:followers|1': { at: 5 }, nonsense: { at: 5 } } }, 'key-owner');
   assert.equal(state.watch.length, MAX_WATCHED_FRIENDS);
   assert.ok(!state.watch.some(entry => entry.instagramId === OWNER.id));
-  assert.equal(state.intervalHours, 6);
+  assert.equal(state.intervalMinutes, 30, 'unknown intervals fall back to the 30-minute default');
+  assert.equal(normalizeWatchState({ schemaVersion: 2, accountKey: 'key-owner', intervalHours: 24 }, 'key-owner').intervalMinutes, 30,
+    'the slow hour choices of 4.6.x move to the new default');
   assert.equal(state.enabled, false);
   assert.deepEqual(Object.keys(state.lists), ['100:followers']);
   assert.deepEqual(state.lists['100:followers'].ids, ['1']);
@@ -133,8 +135,8 @@ test('stored state is validated, capped and bound to the account key', () => {
 test('schedule honours interval jitter, Instagram cooldowns and the disabled switch', () => {
   const now = 1_000_000;
   for (const random of [() => 0, () => 0.5, () => 0.999999]) {
-    const next = computeNextRun(now, 6, random);
-    assert.ok(next >= now + intervalMs(6) * 0.9 && next <= now + intervalMs(6) * 1.1);
+    const next = computeNextRun(now, 30, random);
+    assert.ok(next >= now + intervalMs(30) * 0.9 && next <= now + intervalMs(30) * 1.1);
   }
   assert.equal(runDecision({ ...emptyWatchState('k'), enabled: false }, now).due, false);
   assert.equal(runDecision({ ...emptyWatchState('k'), enabled: true }, now).due, true);
@@ -273,7 +275,8 @@ test('controller: busy toolbox work and a held lock defer automatic checks', asy
 test('controller: removing a friend forgets its lists and pending misses', async () => {
   const f = controllerFixture({
     ownSequence: [own([['friend_one', '200']])],
-    friendSequences: { friend_one: [own([['a', '1']]), own([])] },
+    // The same-check confirmation read stops early, so the miss stays pending.
+    friendSequences: { friend_one: [own([['a', '1']]), own([]), own([], [], 'cursor-missing')] },
   });
   await f.watch.checkNow();
   await f.watch.addWatch('friend_one');
@@ -335,6 +338,8 @@ test('panel shows schedule, friends and honest wording, and asks before notifica
     role('friend-watch-enabled').checked = true;
     await role('friend-watch-enabled').fire('change');
     assert.equal(f.watch.snapshot().state.enabled, true);
+    // Turning it on starts the first automatic check right away.
+    for (let turn = 0; turn < 20 && f.watch.snapshot().running; turn += 1) await new Promise(resolve => setImmediate(resolve));
     assert.match(statusLine(f.watch.snapshot(), 10_000), /Next check in/);
     const station = container.all().find(node => node.tagName === 'details');
     assert.match(station.textContent, /Always keep these sites active/);
