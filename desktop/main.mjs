@@ -285,13 +285,46 @@ async function loadProductionWindow(window) {
   });
 }
 
+let mainWindow = null;
+let watchDesktop = null;
+
 function openProductionWindow() {
   const window = createWindow();
+  mainWindow = window;
+  window.once('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
   void loadProductionWindow(window).catch((error) => {
     console.error(`Insta Toolbox desktop recovery failed: ${error.message}`);
     if (!window.isDestroyed() && !window.isVisible()) window.show();
   });
   return window;
+}
+
+function showProductionWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return openProductionWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  return mainWindow;
+}
+
+// Watch history, the Instagram window and desktop Watch live in their own
+// modules with their own window rules; a failure there never blocks the app.
+async function installWatchDesktopSafely() {
+  try {
+    const electron = await import('electron');
+    const { installWatchDesktop } = await import('./watch-desktop.mjs');
+    watchDesktop = await installWatchDesktop({
+      electron,
+      userDataRoot,
+      appRoot: app.getAppPath(),
+      iconPath: path.join(app.getAppPath(), 'assets', 'icon-512.png'),
+      openMainWindow: showProductionWindow,
+    });
+  } catch (error) {
+    console.error(`Insta Toolbox Watch could not be set up: ${error.message}`);
+  }
 }
 
 async function runDesktopSmokeTest(window) {
@@ -391,10 +424,8 @@ async function runDesktopSmokeTest(window) {
 
 if (hasSingleInstanceLock) {
   app.on('second-instance', () => {
-    const window = BrowserWindow.getAllWindows()[0];
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+    if (DESKTOP_SMOKE_TEST || !app.isReady()) return;
+    showProductionWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -412,9 +443,13 @@ if (hasSingleInstanceLock) {
       await runDesktopSmokeTest(window);
       return;
     }
-    openProductionWindow();
+    // Started at sign-in with desktop Watch on: stay in the tray.
+    const startedForWatch = process.argv.includes('--watch-background');
+    if (!startedForWatch) openProductionWindow();
+    await installWatchDesktopSafely();
+    if (startedForWatch && !watchDesktop?.startHidden) openProductionWindow();
     app.on('activate', () => {
-      if (!BrowserWindow.getAllWindows().length) openProductionWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) openProductionWindow();
     });
   }).catch((error) => {
     if (!DESKTOP_SMOKE_TEST) throw error;
@@ -424,5 +459,7 @@ if (hasSingleInstanceLock) {
 }
 
 app.on('window-all-closed', () => {
+  // With desktop Watch on, the app keeps running in the tray.
+  if (watchDesktop?.keepsAppRunning()) return;
   if (!DESKTOP_SMOKE_TEST && process.platform !== 'darwin') app.quit();
 });

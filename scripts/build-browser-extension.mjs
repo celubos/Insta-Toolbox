@@ -6,6 +6,7 @@
 //   node scripts/build-browser-extension.mjs --check  validate sources and the bundle only
 //
 // The older 4.3.1 extension in extension/ keeps its own build and gates.
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -29,6 +30,14 @@ export const browserExtensionArchiveEntries = Object.freeze([
   'manifest.json', 'service-worker.js', 'toolbox.js', ...STATIC_FILES,
   ...ICON_FILES.map((file) => `icons/${file}`), 'LICENSE', 'THIRD_PARTY_NOTICES.md',
 ].sort());
+// The public key in the manifest fixes the extension's ID, so the desktop
+// mirror can trust it by name. The ID is derived from the key.
+export const EXTENSION_ID = 'finkfnpkhbghbbngmlljfiealdfjalgo';
+export function extensionIdFromKey(key) {
+  const digest = createHash('sha256').update(Buffer.from(String(key || ''), 'base64')).digest('hex').slice(0, 32);
+  return [...digest].map((char) => String.fromCharCode(97 + parseInt(char, 16))).join('');
+}
+
 export const ALLOWED_PERMISSIONS = Object.freeze(['alarms', 'declarativeNetRequestWithHostAccess', 'notifications', 'offscreen', 'storage', 'unlimitedStorage']);
 export const FORBIDDEN_PERMISSIONS = Object.freeze(['cookies', 'webRequest', 'webRequestBlocking', 'debugger', 'scripting', 'history', 'tabs', 'management']);
 export const OPTIONAL_PERMISSIONS = Object.freeze(['background', 'nativeMessaging']);
@@ -46,6 +55,7 @@ async function moduleSources() {
 export async function validateManifest(manifest) {
   const problems = [];
   if (manifest.manifest_version !== 3) problems.push('must be Manifest V3');
+  if (!manifest.key || extensionIdFromKey(manifest.key) !== EXTENSION_ID) problems.push(`the manifest key must give the extension ID ${EXTENSION_ID}`);
   const permissions = manifest.permissions || [];
   for (const permission of permissions) {
     if (!ALLOWED_PERMISSIONS.includes(permission)) problems.push(`unexpected permission ${permission}`);

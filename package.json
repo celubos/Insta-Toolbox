@@ -65,8 +65,16 @@
     "appId": "com.slaveofsolace.instatoolbox",
     "productName": "Insta Toolbox",
     "asar": true,
+    "asarUnpack": [
+      "desktop/native-host.mjs",
+      "desktop/native-messaging.mjs",
+      "desktop/watch-mirror.mjs",
+      "desktop/json-kv.mjs",
+      "desktop/watch-paths.mjs"
+    ],
     "files": [
       "desktop/**/*",
+      "extension/watch/**/*",
       "assets/**/*",
       "src/app-loader.js",
       "src/app.parts/**/*",
