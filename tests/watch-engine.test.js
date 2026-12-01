@@ -301,6 +301,27 @@ test('during setup, Check now confirms the account and reads your lists once, no
   assert.equal(world.requests.length, sent, 'one read only until setup finishes');
 });
 
+test('an account saved without its username learns it on the next tick, in setup or after', async () => {
+  const { world, fetchImpl } = fakeInstagram();
+  const clock = { now: Date.UTC(2026, 11, 2, 9) };
+  const store = createWatchStore({ kv: memoryKv(), namespace: 'acct-100', now: () => clock.now });
+  const client = createInstagramClient({ fetchImpl, now: () => clock.now, sleep: async () => {} });
+  const engine = createWatchEngine({ client, store, now: () => clock.now });
+  // Live 2026-12-01: an older parser saved the account with no username.
+  await store.transact(['meta'], ({ meta }) => { meta.owner = { id: '100', username: '' }; });
+  await engine.tick();
+  assert.deepEqual((await store.read('meta')).owner, { id: '100', username: 'owner_name' });
+  assert.equal(world.requests.length, 1, 'one home-page read, nothing else during setup');
+  await engine.tick();
+  assert.equal(world.requests.length, 1, 'a known username is not read again');
+
+  world.viewer = { id: '100', username: '' };
+  await store.transact(['meta'], ({ meta }) => { meta.owner = { id: '100', username: '' }; });
+  client.forgetSession();
+  await engine.tick();
+  assert.equal((await store.read('meta')).status.state, 'setting-up', 'a page with no username never stops Watch');
+});
+
 test('a long friend list is read in steps between other reads, then becomes the baseline', async () => {
   const ctx = await setup({ people: [{ id: '200', username: 'big_friend' }] });
   const big = ids(1, 620);

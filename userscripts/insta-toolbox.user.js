@@ -16368,6 +16368,16 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
       for (;;) {
         if (signal?.aborted) return { ran, stopped: true };
         let meta = await store.read('meta');
+        if (meta.owner && !meta.owner.username && !(meta.backoff?.until > now())) {
+          // An account saved without its username (Instagram's page layout
+          // can hide it) learns it here. This never stops other checks.
+          try {
+            await bindOwner(signal);
+          } catch (error) {
+            if (asWatchError(error).kind === 'aborted') return { ran, stopped: true };
+          }
+          meta = await store.read('meta');
+        }
         if (!meta.setupDone) {
           // During setup, Check now confirms the signed-in account and reads
           // your own lists once, so you can pick people from them.
