@@ -10,7 +10,7 @@ import {
   createDashboardCommands, createWatchWindow, handleDashboardMessage, isFromWatchPage, isWatchPageUrl, loginItemLabel,
   splitSettingsPatch, trayTemplate, watchLinkTarget,
 } from '../desktop/watch-dashboard.mjs';
-import { LOGIN_FLAG, loginItemOptions, wasOpenedAtLogin } from '../desktop/watch-desktop.mjs';
+import { APP_USER_MODEL_ID, LOGIN_FLAG, legacyLoginItemNames, loginItemOptions, wasOpenedAtLogin } from '../desktop/watch-desktop.mjs';
 import { createWatchService } from '../desktop/watch-service.mjs';
 import { createWatchHost } from '../browser-extension/watch-host.js';
 import { buildSnapshot } from '../extension/watch/snapshot.js';
@@ -215,11 +215,14 @@ test('commands reach the service and the app, with the extension\'s data command
 test('Start with Windows maps to the login item, started hidden in the tray', () => {
   assert.equal(LOGIN_FLAG, '--watch-background');
   assert.deepEqual(loginItemOptions({ openAtLogin: true, platform: 'win32', isPackaged: true, appRoot: 'app' }),
-    { openAtLogin: true, args: ['--watch-background'] });
+    { openAtLogin: true, name: APP_USER_MODEL_ID, args: ['--watch-background'] });
   assert.deepEqual(loginItemOptions({ openAtLogin: false, platform: 'win32', isPackaged: true, appRoot: 'app' }),
-    { openAtLogin: false, args: ['--watch-background'] }, 'turning it off names the same entry');
+    { openAtLogin: false, name: APP_USER_MODEL_ID, args: ['--watch-background'] }, 'turning it off names the same entry');
   assert.deepEqual(loginItemOptions({ openAtLogin: true, platform: 'win32', isPackaged: false, appRoot: 'app' }),
-    { openAtLogin: true, args: ['app', '--watch-background'] });
+    { openAtLogin: true, name: APP_USER_MODEL_ID, args: ['app', '--watch-background'] });
+  // Live 2026-12-01: an entry under Electron's default name was left behind.
+  assert.ok(legacyLoginItemNames('Insta Toolbox').includes('electron.app.Insta Toolbox'));
+  assert.ok(!legacyLoginItemNames('Insta Toolbox').includes(APP_USER_MODEL_ID), 'the real entry is never removed');
   assert.deepEqual(loginItemOptions({ openAtLogin: true, platform: 'darwin', isPackaged: true }), { openAtLogin: true, openAsHidden: true });
   assert.deepEqual(loginItemOptions({ openAtLogin: 'yes', platform: 'linux' }), { openAtLogin: false });
   assert.equal(wasOpenedAtLogin({ argv: ['app.exe', '--watch-background'], platform: 'win32' }), true);

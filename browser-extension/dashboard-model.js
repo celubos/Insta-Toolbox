@@ -62,7 +62,7 @@ export const RETENTION_OPTIONS = Object.freeze([
 ]);
 
 export const CADENCE_OPTIONS = Object.freeze([
-  { value: 'adaptive', label: 'Adaptive (recommended)', hint: 'Your lists every 15 minutes. Each friend every hour, or every 3 hours when their lists are large.' },
+  { value: 'adaptive', label: 'Adaptive (recommended)', hint: 'Your lists every 15 minutes. Each friend every hour, every 3 hours when a list has 500 or more accounts, or every 6 hours at 2,000 or more.' },
   { value: 'fixed', label: 'Fixed interval', hint: 'Everyone on the same interval.' },
 ]);
 

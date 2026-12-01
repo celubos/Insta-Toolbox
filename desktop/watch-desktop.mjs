@@ -83,11 +83,22 @@ export function historyOptions(raw) {
 // Start with Windows / Open at login. Windows starts the app with LOGIN_FLAG,
 // so it opens hidden in the tray; an unpackaged run also needs the app folder.
 // macOS login items carry no arguments, so it asks to open hidden instead.
+// On Windows the entry always has the app's ID as its name: Electron's
+// default name follows the app ID set at that moment, and live 2026-12-01 a
+// call made before the ID was set left a second entry,
+// "electron.app.<name>", so Windows would have started the app twice.
 export function loginItemOptions({ openAtLogin, platform, isPackaged, appRoot }) {
   const enabled = openAtLogin === true;
-  if (platform === 'win32') return { openAtLogin: enabled, args: isPackaged ? [LOGIN_FLAG] : [appRoot, LOGIN_FLAG] };
+  if (platform === 'win32') {
+    return { openAtLogin: enabled, name: APP_USER_MODEL_ID, args: isPackaged ? [LOGIN_FLAG] : [appRoot, LOGIN_FLAG] };
+  }
   if (platform === 'darwin') return { openAtLogin: enabled, openAsHidden: true };
   return { openAtLogin: enabled };
+}
+
+// Windows entries older builds may have left under Electron's default name.
+export function legacyLoginItemNames(appName) {
+  return [...new Set([`electron.app.${appName}`, 'electron.app.Insta Toolbox', 'electron.app.insta-toolbox'])];
 }
 
 // Was this run started by the login item?
@@ -661,6 +672,15 @@ export async function installWatchDesktop({
   // --- Start ---
 
   installMenu();
+  if (platform === 'win32') {
+    for (const name of legacyLoginItemNames(app.getName())) {
+      try {
+        app.setLoginItemSettings({ openAtLogin: false, name });
+      } catch (error) {
+        log(`An old startup entry could not be removed: ${error.message}`);
+      }
+    }
+  }
   if (current.openAtLogin) {
     try {
       app.setLoginItemSettings(loginItemOptions({ openAtLogin: true, platform, isPackaged: app.isPackaged, appRoot }));
