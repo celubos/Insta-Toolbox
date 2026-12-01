@@ -14114,6 +14114,49 @@ const STYLE = `
 .wt-matches button:hover,.wt-matches button:focus-visible{border-color:var(--insta-toolbox-accent)}
 `;
 
+// In Tampermonkey, Watch lives in the Insta Toolbox app: it checks around the
+// clock from the tray, which a browser tab cannot do. This card says so.
+const APP_RELEASES_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest';
+const WATCH_GUIDE_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/WATCH.md';
+
+function mountWatchAppCard({ container, document }) {
+  if (!container) throw new Error('mountWatchAppCard needs a container');
+  const create = (tag, text = '', className = '') => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+  const link = (text, href, className) => {
+    const node = create('a', text, className);
+    node.href = href;
+    node.target = '_blank';
+    node.rel = 'noopener noreferrer';
+    return node;
+  };
+  const root = create('div', '', 'wt');
+  const style = create('style', STYLE);
+  const card = create('section', '', 'card');
+  const title = create('h2', 'Watch runs in the Insta Toolbox app');
+  const lead = create('p', 'Watch keeps an eye on Instagram around the clock, so it lives in the desktop app, which runs quietly in the tray even when your browser is closed.', 'wt-status');
+  const list = create('ul', '', 'wt-list');
+  for (const line of [
+    'Who follows and unfollows you, and what the people you pick do',
+    'DMs someone unsends, with the text kept',
+    'Stories deleted early and posts removed',
+    'Live Like Me with daily limits and a full log',
+  ]) list.append(create('li', line, 'wt-item'));
+  const actions = create('div', '', 'wt-actions');
+  const get = link('Get the app (Windows and macOS)', APP_RELEASES_URL, 'button primary');
+  get.dataset.role = 'watch-get-app';
+  actions.append(get, link('How Watch works', WATCH_GUIDE_URL, 'button quiet'));
+  const note = create('p', 'Mutual Checker, Presence and DM Unsend stay right here in Tampermonkey.', 'wt-note');
+  card.append(title, lead, list, actions, note);
+  root.append(style, card);
+  container.replaceChildren(root);
+  return Object.freeze({ render() {}, shown() {}, hidden() {}, snapshot: () => null, dispose() {} });
+}
+
 function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onUnseen = () => {}, now = () => Date.now() }) {
   if (!container || !bridge) throw new Error('mountWatchPanel needs a container and a bridge');
   const create = (tag, text = '', className = '') => {
@@ -14153,7 +14196,7 @@ function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onU
     + 'The Insta Toolbox extension checks in the background with no tab open, and also catches unsent DMs.', 'wt-note');
   liteNote.dataset.role = 'watch-lite-note';
   const getExtension = create('a', 'How to add the extension');
-  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-extension';
+  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-app';
   getExtension.target = '_blank';
   getExtension.rel = 'noopener noreferrer';
   liteNote.append(document.createTextNode(' '), getExtension);
@@ -14317,7 +14360,7 @@ function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onU
   });
 }
 
-return Object.freeze({ ago, personLine, eventParts, visibleEvents, mountWatchPanel });
+return Object.freeze({ ago, personLine, eventParts, visibleEvents, APP_RELEASES_URL, WATCH_GUIDE_URL, mountWatchAppCard, mountWatchPanel });
 })();
 localModules["extension/watch/errors.js"] = (() => {
 
@@ -16468,7 +16511,10 @@ globalThis.InstaToolboxWatchBridge = Object.freeze({
   lite: localModules['extension/watch-bridge.js'].createLiteWatchBridge,
   describe: localModules['extension/watch/change-engine.js'].describeEvent,
 });
-globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extension/watch-panel.js'].mountWatchPanel });
+globalThis.InstaToolboxWatchPanel = Object.freeze({
+  mount: localModules['extension/watch-panel.js'].mountWatchPanel,
+  appCard: localModules['extension/watch-panel.js'].mountWatchAppCard,
+});
 (async () => {
   'use strict';
 
@@ -18640,6 +18686,9 @@ globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extensi
       };
     }
     if (preferences.view === 'watch') {
+      if (!friendWatch) {
+        return { tone: 'ready', title: 'Watch runs in the app', detail: 'Get the Insta Toolbox app for follow, unfollow and unsent-DM tracking around the clock.', view: 'watch' };
+      }
       const watching = friendWatchPanel?.snapshot?.();
       const state = watching?.meta?.status?.state;
       if (!watching) return { tone: 'ready', title: 'Watch', detail: 'Loading Watch.', view: 'watch' };
@@ -20579,47 +20628,15 @@ globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extensi
     });
   }
   if (globalThis.InstaToolboxWatchBridge && globalThis.InstaToolboxWatchPanel) {
-    const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
     const host = globalThis.__instaToolboxHost;
-    // In the Insta Toolbox extension, Watch runs in its background worker and
-    // this tab only shows it. In Tampermonkey, Watch runs here (lite): the same
-    // engine, one Instagram tab at a time.
-    friendWatch = host?.kind === 'extension'
-      ? globalThis.InstaToolboxWatchBridge.extension({ send: host.send })
-      : globalThis.InstaToolboxWatchBridge.lite({
-        storage: {
-          get: key => GM_getValue(key, undefined),
-          set: (key, value) => GM_setValue(key, value),
-          remove: key => GM.deleteValue(key),
-          listen: (key, callback) => (typeof GM_addValueChangeListener === 'function'
-            ? GM_addValueChangeListener(key, (_key, _old, value, remote) => callback(value, remote)) : null),
-          unlisten: id => { if (id !== null && typeof GM_removeValueChangeListener === 'function') GM_removeValueChangeListener(id); },
-        },
-        fetchImpl: globalThis.fetch?.bind(globalThis),
-        withLock: (name, task) => {
-          const locks = globalThis.navigator?.locks;
-          return typeof locks?.request === 'function'
-            ? locks.request(name, { ifAvailable: true }, lock => (lock ? task() : undefined))
-            : task();
-        },
-        notify: (events) => {
-          const api = notificationApi();
-          const shown = events.filter(event => event.status !== 'dropped');
-          if (!api || api.permission !== 'granted' || !shown.length) return;
-          const more = shown.length > 1 ? ` (+${shown.length - 1} more)` : '';
-          new api('Insta Toolbox Watch', { body: `${globalThis.InstaToolboxWatchBridge.describe(shown[0])}${more}`, tag: 'insta-toolbox-watch' });
-        },
-        // Watch waits for list reads, follow runs and message cleanup that
-        // this tab starts; Live Like Me does not block it.
-        busyElsewhere: () => {
-          const dm = dmRunner?.snapshot();
-          return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-            || presenceGrowthPanel?.busy() || inboxPanel?.busy()
-            || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
-            || state.run?.status === 'running');
-        },
-      });
-    friendWatchPanel = globalThis.InstaToolboxWatchPanel.mount({
+    // Watch watches around the clock, so it lives in the Insta Toolbox app.
+    // The optional extension (kept in the repository) shows its worker here;
+    // in Tampermonkey the Watch tab explains where Watch runs.
+    friendWatch = host?.kind !== 'extension' ? null
+      : globalThis.InstaToolboxWatchBridge.extension({ send: host.send });
+    friendWatchPanel = !friendWatch
+      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document })
+      : globalThis.InstaToolboxWatchPanel.mount({
       container: query('[data-role="watch"]'), document, bridge: friendWatch, onStatus: status,
       onUnseen: (count) => {
         const label = count > 99 ? '99+' : String(count);
@@ -20632,7 +20649,7 @@ globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extensi
       },
     });
     // Keep the status strip in step with Watch while its tab is open.
-    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    friendWatch?.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
     // Changes count as seen only while the Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');

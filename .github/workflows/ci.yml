@@ -61,7 +61,6 @@ jobs:
           name: insta-toolbox-browser-companions-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             dist/Insta-Toolbox-Extension-*.zip
-            dist/insta-toolbox-extension.zip
             userscripts/insta-toolbox.user.js
           if-no-files-found: error
           retention-days: 7
@@ -246,6 +245,7 @@ jobs:
           name: insta-toolbox-windows-${{ github.sha }}
           path: |
             dist/desktop/*.exe
+            dist/desktop/latest.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -280,6 +280,7 @@ jobs:
           path: |
             dist/desktop/*.dmg
             dist/desktop/*.zip
+            dist/desktop/latest-mac.yml
           if-no-files-found: error
           retention-days: 7
 

@@ -2169,6 +2169,9 @@
       };
     }
     if (preferences.view === 'watch') {
+      if (!friendWatch) {
+        return { tone: 'ready', title: 'Watch runs in the app', detail: 'Get the Insta Toolbox app for follow, unfollow and unsent-DM tracking around the clock.', view: 'watch' };
+      }
       const watching = friendWatchPanel?.snapshot?.();
       const state = watching?.meta?.status?.state;
       if (!watching) return { tone: 'ready', title: 'Watch', detail: 'Loading Watch.', view: 'watch' };
@@ -4108,47 +4111,15 @@
     });
   }
   if (globalThis.InstaToolboxWatchBridge && globalThis.InstaToolboxWatchPanel) {
-    const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
     const host = globalThis.__instaToolboxHost;
-    // In the Insta Toolbox extension, Watch runs in its background worker and
-    // this tab only shows it. In Tampermonkey, Watch runs here (lite): the same
-    // engine, one Instagram tab at a time.
-    friendWatch = host?.kind === 'extension'
-      ? globalThis.InstaToolboxWatchBridge.extension({ send: host.send })
-      : globalThis.InstaToolboxWatchBridge.lite({
-        storage: {
-          get: key => GM_getValue(key, undefined),
-          set: (key, value) => GM_setValue(key, value),
-          remove: key => GM.deleteValue(key),
-          listen: (key, callback) => (typeof GM_addValueChangeListener === 'function'
-            ? GM_addValueChangeListener(key, (_key, _old, value, remote) => callback(value, remote)) : null),
-          unlisten: id => { if (id !== null && typeof GM_removeValueChangeListener === 'function') GM_removeValueChangeListener(id); },
-        },
-        fetchImpl: globalThis.fetch?.bind(globalThis),
-        withLock: (name, task) => {
-          const locks = globalThis.navigator?.locks;
-          return typeof locks?.request === 'function'
-            ? locks.request(name, { ifAvailable: true }, lock => (lock ? task() : undefined))
-            : task();
-        },
-        notify: (events) => {
-          const api = notificationApi();
-          const shown = events.filter(event => event.status !== 'dropped');
-          if (!api || api.permission !== 'granted' || !shown.length) return;
-          const more = shown.length > 1 ? ` (+${shown.length - 1} more)` : '';
-          new api('Insta Toolbox Watch', { body: `${globalThis.InstaToolboxWatchBridge.describe(shown[0])}${more}`, tag: 'insta-toolbox-watch' });
-        },
-        // Watch waits for list reads, follow runs and message cleanup that
-        // this tab starts; Live Like Me does not block it.
-        busyElsewhere: () => {
-          const dm = dmRunner?.snapshot();
-          return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-            || presenceGrowthPanel?.busy() || inboxPanel?.busy()
-            || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
-            || state.run?.status === 'running');
-        },
-      });
-    friendWatchPanel = globalThis.InstaToolboxWatchPanel.mount({
+    // Watch watches around the clock, so it lives in the Insta Toolbox app.
+    // The optional extension (kept in the repository) shows its worker here;
+    // in Tampermonkey the Watch tab explains where Watch runs.
+    friendWatch = host?.kind !== 'extension' ? null
+      : globalThis.InstaToolboxWatchBridge.extension({ send: host.send });
+    friendWatchPanel = !friendWatch
+      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document })
+      : globalThis.InstaToolboxWatchPanel.mount({
       container: query('[data-role="watch"]'), document, bridge: friendWatch, onStatus: status,
       onUnseen: (count) => {
         const label = count > 99 ? '99+' : String(count);
@@ -4161,7 +4132,7 @@
       },
     });
     // Keep the status strip in step with Watch while its tab is open.
-    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    friendWatch?.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
     // Changes count as seen only while the Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');

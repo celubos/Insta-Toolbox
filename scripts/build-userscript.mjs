@@ -130,7 +130,10 @@ globalThis.InstaToolboxWatchBridge = Object.freeze({
   lite: localModules['extension/watch-bridge.js'].createLiteWatchBridge,
   describe: localModules['extension/watch/change-engine.js'].describeEvent,
 });
-globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extension/watch-panel.js'].mountWatchPanel });`;
+globalThis.InstaToolboxWatchPanel = Object.freeze({
+  mount: localModules['extension/watch-panel.js'].mountWatchPanel,
+  appCard: localModules['extension/watch-panel.js'].mountWatchAppCard,
+});`;
 const engine = [...sources.slice(0, -1), inboxModules, inboxExport, sources.at(-1)].join('\n');
 if (!engine.includes('performReviewedProfileAction')
   || !engine.includes('performReviewedDmUnsend')

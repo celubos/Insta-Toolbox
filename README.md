@@ -16,12 +16,15 @@ ______________
 
 ## New User Steps: Install in about a <ins>minute<ins>
 
-Pick one way. Both give you the whole toolbox:
+There are two parts. Use either or both:
 
-- **Any browser (Chrome, Edge, Brave, Firefox, Safari):** the Tampermonkey script, below. Watch checks while an Instagram tab is open.
-- **Chrome, Edge or Brave, with Watch in the background:** the [Insta Toolbox extension](docs/INSTALLATION.md#insta-toolbox-extension). Watch keeps checking with no Instagram tab open and catches unsent DMs. It takes about two minutes.
+- **The tools on Instagram, in any browser (Chrome, Edge, Brave, Firefox, Safari):** Mutual Checker, Presence and DM Unsend come with the Tampermonkey script, below. It takes about a minute.
+- **Watch and Live Like Me, around the clock:** the [Insta Toolbox app](docs/INSTALLATION.md#insta-toolbox-app) for Windows and macOS. It runs quietly in the tray even when your browser is closed. Watch tracks:
+  - follows and unfollows;
+  - unsent DMs;
+  - deleted stories and posts.
 
-If you install both, the extension takes over by itself, so nothing runs twice.
+  Live Like Me runs with daily limits and a full log. Setup happens inside the app.
 
 ### Tampermonkey, in any browser
 

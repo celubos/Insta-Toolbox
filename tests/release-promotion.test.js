@@ -155,42 +155,44 @@ test('release workflow retains main CI, protected environment, checksum and prov
   assert.equal((workflow.match(/uses: actions\/download-artifact@/g) || []).length, 5);
 });
 
-// 5.0.0 adds the Watch browser extension to the tested set and to the
-// published files, with the same exact-checksum and archive checks.
-async function browserExtensionZip(version, overrides = {}) {
-  const { storedZip } = await import('../scripts/lib/stored-zip.mjs');
-  const { browserExtensionArchiveEntries } = await import('../scripts/build-browser-extension.mjs');
-  const manifest = JSON.parse(await readFile(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8'));
-  const contents = new Map([
-    ['manifest.json', JSON.stringify({ ...manifest, version, ...overrides })],
-    ['LICENSE', 'MIT License\nPermission is hereby granted.\n'],
-  ]);
-  return storedZip(browserExtensionArchiveEntries.map(name => ({ name, data: contents.get(name) || `fixture:${name}\n` })));
+// 5.0.0 makes the desktop app a release channel again: the installers ship
+// with electron-updater's metadata, each checked against its exact package.
+function updateMetadata(version, name, packageBytes, overrides = {}) {
+  const file = name === 'latest.yml' ? `Insta-Toolbox-Setup-${version}.exe` : `Insta-Toolbox-${version}-universal.zip`;
+  const sha512 = overrides.sha512 ?? createHash('sha512').update(packageBytes).digest('base64');
+  return Buffer.from(`version: ${overrides.version ?? version}\nfiles:\n  - url: ${overrides.file ?? file}\n    sha512: ${sha512}\n    size: ${packageBytes.length}\npath: ${overrides.file ?? file}\nsha512: ${sha512}\nreleaseDate: '2026-12-02T00:00:00.000Z'\n`);
 }
 
-test('5.0 promotion verifies seven tested files and publishes the userscript and the extension', async t => {
-  const f = await fixture(t, '5.0.0');
-  f.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('5.0.0'));
-  await writeFile(path.join(f.incoming, 'insta-toolbox-extension.zip'), f.artifacts.get('insta-toolbox-extension.zip'));
+async function addUpdateMetadata(f, version, overrides = {}) {
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    const packageName = name === 'latest.yml' ? `Insta-Toolbox-Setup-${version}.exe` : `Insta-Toolbox-${version}-universal.zip`;
+    f.artifacts.set(name, updateMetadata(version, name, f.artifacts.get(packageName), name === 'latest.yml' ? overrides : {}));
+    await writeFile(path.join(f.incoming, name), f.artifacts.get(name));
+  }
   await f.writeManifest();
+}
+
+test('5.0 promotion verifies eight tested files and publishes the userscript and the desktop app with update metadata', async t => {
+  const f = await fixture(t, '5.0.0');
+  await addUpdateMetadata(f, '5.0.0');
   const result = await f.promote();
   assert.equal(result.mode, 'userscript');
-  assert.deepEqual(result.names, ['insta-toolbox.user.js', 'insta-toolbox-extension.zip']);
-  assert.deepEqual((await readdir(f.output)).sort(), ['SHA256SUMS.txt', 'insta-toolbox-extension.zip', 'insta-toolbox.user.js']);
+  assert.deepEqual(result.names, ['insta-toolbox.user.js', 'Insta-Toolbox-Setup-5.0.0.exe', 'latest.yml',
+    'Insta-Toolbox-5.0.0-universal.dmg', 'Insta-Toolbox-5.0.0-universal.zip', 'latest-mac.yml']);
   for (const name of result.names) assert.deepEqual(await readFile(path.join(f.output, name)), f.artifacts.get(name));
+  assert.ok(!(await readdir(f.output)).includes('Insta-Toolbox-Extension-5.0.0.zip'), 'the held extension package is tested, not published');
 });
 
-test('5.0 promotion refuses a missing or mismatched extension archive', async t => {
+test('5.0 promotion refuses missing or mismatched update metadata', async t => {
   const missing = await fixture(t, '5.0.0');
-  await assert.rejects(missing.promote(), /seven tested files/);
+  await assert.rejects(missing.promote(), /eight tested files/);
+  const wrongDigest = await fixture(t, '5.0.0');
+  await addUpdateMetadata(wrongDigest, '5.0.0', { sha512: 'AAAA' });
+  await assert.rejects(wrongDigest.promote(), /does not match the SHA-512/);
+  const wrongFile = await fixture(t, '5.0.0');
+  await addUpdateMetadata(wrongFile, '5.0.0', { file: 'Insta-Toolbox-Setup-4.9.9.exe' });
+  await assert.rejects(wrongFile.promote(), /must point at Insta-Toolbox-Setup-5\.0\.0\.exe only/);
   const wrongVersion = await fixture(t, '5.0.0');
-  wrongVersion.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('4.9.9'));
-  await writeFile(path.join(wrongVersion.incoming, 'insta-toolbox-extension.zip'), wrongVersion.artifacts.get('insta-toolbox-extension.zip'));
-  await wrongVersion.writeManifest();
-  await assert.rejects(wrongVersion.promote(), /Browser extension version does not match 5\.0\.0/);
-  const widened = await fixture(t, '5.0.0');
-  widened.artifacts.set('insta-toolbox-extension.zip', await browserExtensionZip('5.0.0', { host_permissions: ['<all_urls>'] }));
-  await writeFile(path.join(widened.incoming, 'insta-toolbox-extension.zip'), widened.artifacts.get('insta-toolbox-extension.zip'));
-  await widened.writeManifest();
-  await assert.rejects(widened.promote(), /manifest failed its checks/);
+  await addUpdateMetadata(wrongVersion, '5.0.0', { version: '5.0.1' });
+  await assert.rejects(wrongVersion.promote(), /does not name version 5\.0\.0/);
 });

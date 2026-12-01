@@ -70,6 +70,49 @@ const STYLE = `
 .wt-matches button:hover,.wt-matches button:focus-visible{border-color:var(--insta-toolbox-accent)}
 `;
 
+// In Tampermonkey, Watch lives in the Insta Toolbox app: it checks around the
+// clock from the tray, which a browser tab cannot do. This card says so.
+export const APP_RELEASES_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest';
+export const WATCH_GUIDE_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/WATCH.md';
+
+export function mountWatchAppCard({ container, document }) {
+  if (!container) throw new Error('mountWatchAppCard needs a container');
+  const create = (tag, text = '', className = '') => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+  const link = (text, href, className) => {
+    const node = create('a', text, className);
+    node.href = href;
+    node.target = '_blank';
+    node.rel = 'noopener noreferrer';
+    return node;
+  };
+  const root = create('div', '', 'wt');
+  const style = create('style', STYLE);
+  const card = create('section', '', 'card');
+  const title = create('h2', 'Watch runs in the Insta Toolbox app');
+  const lead = create('p', 'Watch keeps an eye on Instagram around the clock, so it lives in the desktop app, which runs quietly in the tray even when your browser is closed.', 'wt-status');
+  const list = create('ul', '', 'wt-list');
+  for (const line of [
+    'Who follows and unfollows you, and what the people you pick do',
+    'DMs someone unsends, with the text kept',
+    'Stories deleted early and posts removed',
+    'Live Like Me with daily limits and a full log',
+  ]) list.append(create('li', line, 'wt-item'));
+  const actions = create('div', '', 'wt-actions');
+  const get = link('Get the app (Windows and macOS)', APP_RELEASES_URL, 'button primary');
+  get.dataset.role = 'watch-get-app';
+  actions.append(get, link('How Watch works', WATCH_GUIDE_URL, 'button quiet'));
+  const note = create('p', 'Mutual Checker, Presence and DM Unsend stay right here in Tampermonkey.', 'wt-note');
+  card.append(title, lead, list, actions, note);
+  root.append(style, card);
+  container.replaceChildren(root);
+  return Object.freeze({ render() {}, shown() {}, hidden() {}, snapshot: () => null, dispose() {} });
+}
+
 export function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onUnseen = () => {}, now = () => Date.now() }) {
   if (!container || !bridge) throw new Error('mountWatchPanel needs a container and a bridge');
   const create = (tag, text = '', className = '') => {
@@ -109,7 +152,7 @@ export function mountWatchPanel({ container, document, bridge, onStatus = () => 
     + 'The Insta Toolbox extension checks in the background with no tab open, and also catches unsent DMs.', 'wt-note');
   liteNote.dataset.role = 'watch-lite-note';
   const getExtension = create('a', 'How to add the extension');
-  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-extension';
+  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-app';
   getExtension.target = '_blank';
   getExtension.rel = 'noopener noreferrer';
   liteNote.append(document.createTextNode(' '), getExtension);

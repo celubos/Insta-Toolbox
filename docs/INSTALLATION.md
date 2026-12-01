@@ -59,38 +59,25 @@ Tampermonkey checks the stable release URL in the script metadata. To update imm
 
 Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**. Clear storage for `instagram.com` only if you also intend to remove locally saved overlay preferences and data.
 
-## Insta Toolbox extension
+## Insta Toolbox app
 
-For Chrome, Edge, Brave and other Chromium browsers. The extension runs everything the Tampermonkey script does, plus [Watch](WATCH.md) in the background: checks continue with no Instagram tab open, and unsent DMs are caught. If the Tampermonkey script is also installed, it stands down by itself, so nothing runs twice.
+[Watch](WATCH.md) and the app version of Live Like Me run in the Insta Toolbox desktop app. It runs quietly in the tray around the clock, with or without a browser open.
 
-1. [Download the extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox-extension.zip). Optionally, verify its SHA-256 checksum as described below.
-2. Extract it to a folder you will keep, for example `Documents\Insta Toolbox`.
-3. Open your browser's extensions page and turn on **Developer mode**:
+1. Open the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest) and download the installer: `Insta-Toolbox-Setup-<version>.exe` for Windows, or `Insta-Toolbox-<version>-universal.dmg` for macOS.
+2. Run it:
+   - **Windows:** the installer is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
+   - **macOS:** open the DMG, drag Insta Toolbox to Applications, then control-click it and choose **Open** the first time.
+3. The app opens on Watch setup:
+   - Choose **Open Instagram** and sign in, in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.
+   - Pick the people to watch.
+   - Choose **Finish now with the recommended settings**, or step through the rest.
+   - Setup also asks whether Insta Toolbox should start with Windows (or open at login on macOS), in the tray.
 
-   | Browser | Extensions page | Where Developer mode is |
-   |---|---|---|
-   | Chrome | `chrome://extensions` | Top right |
-   | Edge | `edge://extensions` | Left side |
-   | Brave | `brave://extensions` | Top right |
+Closing the window keeps the app running in the tray. Quit from the tray icon.
 
-4. Select **Load unpacked** and choose the extracted folder.
+**Updates.** The app updates itself from GitHub releases and tells you when an update is ready. On macOS, where the app is not notarized, it tells you to download the new version instead.
 
-Watch setup opens in a new tab:
-
-- Sign in to Instagram in the same browser if you are not already.
-- Pick the people to watch.
-- Select **Finish now with the recommended settings**, or go through the remaining steps to choose your own.
-
-That is all. The toolbox appears on Instagram as usual.
-
-**Keep the folder.** Browsers load an unpacked extension from its folder, so keep that folder in place while the extension is installed.
-
-**Updates.** An unpacked extension cannot update itself, so Watch checks GitHub once a day and shows a note in its dashboard when a new version is out. To update:
-
-1. Extract the new ZIP over the same folder.
-2. Select the reload arrow on Insta Toolbox in the extensions page.
-
-Your Watch data stays.
+**Advanced: Watch as a Chrome extension.** The repository also contains a Chrome extension build of Watch, in `browser-extension/`. It is not released. To try it, build it with `pnpm run build:browser-extension` and load `dist/browser-extension` with **Load unpacked** in Developer mode. With the extension installed, a Tampermonkey copy of the toolbox stands down, so the two never run twice.
 
 To remove it, open `chrome://extensions`, select **Remove**, and delete the extracted folder if you no longer need it. Removing the extension deletes its stored Watch data. Export it first from Watch settings if you want to keep it.
 
