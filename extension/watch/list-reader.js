@@ -3,12 +3,15 @@
 // Instagram serves these lists as offset pages over an order that can change
 // between requests, so one pass can repeat some accounts and skip others.
 // A read is "whole" only when it is proven:
-// - clean pass: the list ended, nothing was withheld, and every served row was
-//   a different account; or
+// - clean pass: the list ended and every served row was a different account;
+//   or
 // - stable union: across passes the union stopped growing and covers at least
 //   as many accounts as any pass served rows.
 // Pages where the cursor moved further than the rows served mean Instagram
-// withheld accounts; such a list is never whole (presence still counts).
+// hides some accounts from this list (seen live 2026-12-01: deactivated or
+// restricted accounts, the same ones each read). "Whole" then means every
+// account Instagram shows; the hidden count is reported, and the change
+// engine's maybe-then-confirm step guards against a hidden set that shifts.
 //
 // After every page the reader hands back a checkpoint, so a reload, a worker
 // restart or a stop resumes from the same page instead of starting over.
@@ -43,7 +46,8 @@ function result(state, whole, reason) {
     passes: state.passes.length + (state.current.pages ? 1 : 0),
     pages: state.pages,
     served: Math.max(state.maxServed, state.current.served),
-    withheld: state.passes.reduce((sum, pass) => sum + pass.withheld, 0) + state.current.withheld,
+    // Accounts Instagram hid in the last finished pass.
+    withheld: state.passes.length ? state.passes[state.passes.length - 1].withheld : state.current.withheld,
   };
 }
 
@@ -115,10 +119,6 @@ export async function readList({
     if (!pass2.natural) {
       await onCheckpoint(null);
       return result(state, false, 'stopped-early');
-    }
-    if (pass2.withheld > 0) {
-      await onCheckpoint(null);
-      return result(state, false, 'withheld');
     }
     if (pass2.served === pass2.ids.length) {
       await onCheckpoint(null);

@@ -22,7 +22,8 @@ export function personLine(person, now = Date.now()) {
   const latest = Math.max(...reads.map((read) => read.at));
   const counts = ['followers', 'following'].map((list) => (status[list] ? `${status[list].count} ${list}` : null)).filter(Boolean).join(' · ');
   const partial = reads.some((read) => !read.whole) ? ' · partial read (Instagram held some accounts back)' : '';
-  return `${counts} · read ${ago(latest, now)}${partial}`;
+  const hidden = reads.reduce((sum, read) => sum + (read.hidden || 0), 0);
+  return `${counts} · read ${ago(latest, now)}${partial}${hidden ? ` · ${hidden} hidden by Instagram` : ''}`;
 }
 
 // The maybe tag already says "maybe"; links go inline on each @username.

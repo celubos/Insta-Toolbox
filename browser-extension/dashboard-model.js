@@ -432,7 +432,10 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
     return `${read.whole ? '' : 'at least '}${read.count.toLocaleString(locale)} ${listWord(list, read.count)}`;
   }).filter(Boolean);
   const times = LISTS.map((list) => status[list]?.at).filter(Number.isFinite);
-  const readText = times.length ? `Read ${formatAgo(Math.max(...times), now)}.` : '';
+  const hidden = LISTS.reduce((sum, list) => sum + (Number(status[list]?.hidden) || 0), 0);
+  const readText = times.length
+    ? `Read ${formatAgo(Math.max(...times), now)}.${hidden ? ` Instagram hides ${hidden.toLocaleString(locale)} account${hidden === 1 ? '' : 's'} from these lists.` : ''}`
+    : '';
   const partialList = LISTS.find((list) => status[list] && status[list].whole === false);
   const why = partialList ? PARTIAL_WORDS[status[partialList].reason] : '';
   const error = status.error;

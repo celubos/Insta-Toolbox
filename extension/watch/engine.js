@@ -93,7 +93,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       const person = meta.personStatus[subject.id] || {};
       meta.personStatus[subject.id] = {
         ...person,
-        [read.list]: { at, whole: read.whole, reason: read.reason, count: read.accounts.length },
+        [read.list]: { at, whole: read.whole, reason: read.reason, count: read.accounts.length, hidden: read.withheld || 0 },
         error: null,
       };
       if (!subject.isOwner) {

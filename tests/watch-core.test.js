@@ -259,13 +259,15 @@ test('a clean pass is whole', async () => {
   assert.deepEqual(read.accounts.map((account) => account.id), ['1', '2', '3']);
 });
 
-test('withheld rows make a list partial without more passes', async () => {
+test('accounts Instagram hides are counted, and the visible list can still be whole', async () => {
+  // Page one serves 1 row while the cursor moves 2: one account is hidden.
   const { client, requests } = listServer((pass, cursor) => (cursor === ''
     ? { status: 'ok', users: users(1), next_max_id: '2', has_more: true }
     : { status: 'ok', users: users(3), has_more: false }));
   const read = await readList({ client, userId: '100', list: 'followers' });
-  assert.equal(read.whole, false);
-  assert.equal(read.reason, 'withheld');
+  assert.equal(read.whole, true, 'every account Instagram shows was read');
+  assert.equal(read.reason, 'clean-pass');
+  assert.equal(read.withheld, 1);
   assert.equal(requests.length, 2);
 });
 
