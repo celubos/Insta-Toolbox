@@ -15041,10 +15041,15 @@ function createRequestBudget({ perHour = DEFAULT_REQUESTS_PER_HOUR, now = Date.n
     stamps = stamps.filter((stamp) => stamp > cutoff);
   };
   return {
-    take() {
+    // `reserve`: requests this caller must leave for others. A friend's long
+    // list stops there, so your own lists and DMs keep running.
+    take({ reserve = 0 } = {}) {
       prune();
-      if (stamps.length >= limit) {
-        throw new WatchError('budget', 'Hourly request limit reached.', { retryAfterMs: stamps[0] + HOUR - now() });
+      const floor = Math.max(0, Math.min(limit - 1, Number.isSafeInteger(reserve) ? reserve : 0));
+      if (stamps.length >= limit - floor) {
+        const freeing = stamps[Math.max(0, stamps.length - (limit - floor))];
+        throw new WatchError('budget', floor ? 'Saving requests for your own lists and DMs.' : 'Hourly request limit reached.',
+          { retryAfterMs: Math.max(1_000, freeing + HOUR - now()), detail: floor ? 'reserve' : '' });
       }
       stamps.push(now());
     },
@@ -15108,8 +15113,8 @@ function createInstagramClient({
   let cachedSession = null;
   let logger = log;
 
-  async function send({ method, url, headers = {}, body = undefined, expect, route, label, signal }) {
-    budget.take();
+  async function send({ method, url, headers = {}, body = undefined, expect, route, label, signal, reserve = 0 }) {
+    budget.take({ reserve });
     const started = now();
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -15169,7 +15174,7 @@ function createInstagramClient({
     }
   }
 
-  async function get(path, { params = {}, expect = 'json', label = '', signal } = {}) {
+  async function get(path, { params = {}, expect = 'json', label = '', signal, reserve = 0 } = {}) {
     const url = new URL(path, INSTAGRAM_ORIGIN);
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
@@ -15178,7 +15183,7 @@ function createInstagramClient({
     const headers = expect === 'json'
       ? { 'X-ASBD-ID': INSTAGRAM_WEB_ASBD_ID, 'X-IG-App-ID': INSTAGRAM_WEB_APP_ID, 'X-Requested-With': 'XMLHttpRequest' }
       : {};
-    return withRetry(() => send({ method: 'GET', url: url.href, headers, expect, route, label, signal }));
+    return withRetry(() => send({ method: 'GET', url: url.href, headers, expect, route, label, signal, reserve }));
   }
 
   async function session({ force = false, signal } = {}) {
@@ -15619,6 +15624,8 @@ async function readList({
   // checkpoint and the next call adds a pass, so one person's long list never
   // spends the whole hourly request budget in one go (seen live 2026-12-01).
   spreadPassesAbove = Infinity,
+  // Requests to leave in the hourly budget (see createRequestBudget).
+  reserve = 0,
 }) {
   if (!LIST_TYPES.includes(list)) throw new WatchError('blocked-request', 'Unknown list type.');
   const state = validCheckpoint(checkpoint, userId, list) ? structuredClone(checkpoint) : emptyCheckpoint(userId, list);
@@ -15631,7 +15638,7 @@ async function readList({
       const params = { count: PAGE_SIZE, search_surface: 'follow_list_page', query: '', enable_groups: 'true' };
       if (list === 'following') params.includes_hashtags = 'false';
       if (pass.cursor) params.max_id = pass.cursor;
-      const answer = await client.get(`/api/v1/friendships/${userId}/${list}/`, { params, expect: 'json', label, signal });
+      const answer = await client.get(`/api/v1/friendships/${userId}/${list}/`, { params, expect: 'json', label, signal, reserve });
       const page = parseFriendshipPage(answer.json);
       if (page.limited) {
         await onCheckpoint(null);
@@ -15716,7 +15723,10 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 const DEFAULT_FRIEND_LIMIT = 10;
-const LARGE_LIST_ROWS = 1_500;
+// Friends with long lists are read less often: a read costs about one
+// request per 25 accounts per pass, and the hourly budget is shared.
+const LARGE_LIST_ROWS = 500;
+const HUGE_LIST_ROWS = 2_000;
 const BACKOFF_STEPS_MS = Object.freeze([15 * MINUTE, HOUR, 3 * HOUR, 6 * HOUR]);
 const BACKOFF_RESET_MS = 6 * HOUR;
 const DM_POLL_CHOICES_MINUTES = Object.freeze([2, 5, 15, 30]);
@@ -15743,6 +15753,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {
   if (settings.cadence === 'fixed') return Math.max(15, settings.fixedMinutes || 30) * MINUTE;
   if (isOwner) return 15 * MINUTE;
+  if (largestList >= HUGE_LIST_ROWS) return 6 * HOUR;
   return largestList >= LARGE_LIST_ROWS ? 3 * HOUR : HOUR;
 }
 
@@ -15835,7 +15846,7 @@ function backoffAfterLimit(previous, now, retryAfterMs = null) {
   return { level, until: now + wait, lastLimitAt: now };
 }
 
-return Object.freeze({ DEFAULT_FRIEND_LIMIT, LARGE_LIST_ROWS, BACKOFF_STEPS_MS, BACKOFF_RESET_MS, DM_POLL_CHOICES_MINUTES, FIXED_INTERVAL_CHOICES_MINUTES, DEFAULT_SETTINGS, listIntervalMs, canAddFriend, estimateFriendCycle, planJobs, nextJob, backoffAfterLimit });
+return Object.freeze({ DEFAULT_FRIEND_LIMIT, LARGE_LIST_ROWS, HUGE_LIST_ROWS, BACKOFF_STEPS_MS, BACKOFF_RESET_MS, DM_POLL_CHOICES_MINUTES, FIXED_INTERVAL_CHOICES_MINUTES, DEFAULT_SETTINGS, listIntervalMs, canAddFriend, estimateFriendCycle, planJobs, nextJob, backoffAfterLimit });
 })();
 localModules["extension/watch/store.js"] = (() => {
 const { DEFAULT_SETTINGS } = localModules["extension/watch/scheduler.js"];
@@ -16034,6 +16045,9 @@ const SPREAD_LIST_ROWS = 500;
 const CONTINUE_AFTER_MS = 5 * MINUTE;
 // A profile read this recent settles whether an empty list is shown to you.
 const PROFILE_FRESH_MS = 6 * 60 * 60_000;
+// Requests a friend's list read leaves in the hourly budget, for your own
+// lists, DMs and profile checks. It resumes from its checkpoint later.
+const FRIEND_LIST_RESERVE = 60;
 const KEEP_MODES = new Set(['record', 'text', 'thumbnail', 'media']);
 const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
@@ -16085,6 +16099,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
       checkpoint: checkpoints[key] || null,
       signal,
       spreadPassesAbove: SPREAD_LIST_ROWS,
+      reserve: subject.isOwner ? 0 : FRIEND_LIST_RESERVE,
       label: `${subject.isOwner ? 'you' : `@${subject.username}`} ${list}`,
       onCheckpoint: (state) => store.transact(['checkpoints'], ({ checkpoints: doc }) => {
         if (state) doc[key] = state;
@@ -16153,6 +16168,12 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
   async function runLists(subject, signal) {
     let failure = null;
     let inProgress = false;
+    let deferUntil = null;
+    if (!subject.isOwner) {
+      await store.transact(['meta'], ({ meta }) => {
+        if (meta.personStatus[subject.id]?.waiting) delete meta.personStatus[subject.id].waiting;
+      });
+    }
     for (const list of LIST_TYPES) {
       try {
         const read = await readOneList(subject, list, signal);
@@ -16185,6 +16206,15 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
         }
       } catch (error) {
         const failed = asWatchError(error);
+        // A friend's list reached the budget reserve: it waits, from its
+        // checkpoint, instead of pausing everything.
+        if (failed.kind === 'budget' && failed.detail === 'reserve') {
+          deferUntil = now() + (failed.retryAfterMs || 15 * MINUTE);
+          await store.transact(['meta'], ({ meta }) => {
+            meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}), waiting: { list, until: deferUntil } };
+          });
+          break;
+        }
         if (GLOBAL_STOP_KINDS.has(failed.kind) || failed.kind === 'aborted') throw failed;
         failure = failed;
         await store.transact(['meta'], ({ meta }) => {
@@ -16194,7 +16224,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
       }
     }
     if (failure) throw failure;
-    return { inProgress };
+    return { inProgress, deferUntil };
   }
 
   function scopeFilter(settings) {
@@ -16363,16 +16393,19 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
   // One-off jobs (classify, a DM thread) leave their own queues; periodic
   // ones record when they ran. A failed periodic job comes back in 15
   // minutes instead of a whole interval later.
-  async function markJob(job, outcome) {
+  // `dueAt`: when the job should run next (a list waiting for the budget).
+  async function markJob(job, outcome, dueAt = null) {
     if (job.type === 'classify' || job.type === 'dm-thread' || job.type === 'recheck') return;
     await store.transact(['meta'], ({ meta }) => {
       const previous = meta.jobs[job.key] || {};
       const at = now();
       const retrySoon = outcome !== 'ok' && outcome !== 'in-progress' && job.intervalMs > 15 * MINUTE;
       const continueSoon = outcome === 'in-progress' && job.intervalMs > CONTINUE_AFTER_MS;
+      const lastRunAt = Number.isFinite(dueAt) ? Math.min(at, dueAt - job.intervalMs)
+        : continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at;
       meta.jobs[job.key] = {
         ...previous,
-        lastRunAt: continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at,
+        lastRunAt,
         outcome,
         manualAt: null,
       };
@@ -16463,7 +16496,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
         try {
           await bindOwner(signal);
           const done = await runJob(job, signal);
-          await markJob(job, done?.inProgress ? 'in-progress' : 'ok');
+          await markJob(job, done?.deferUntil ? 'waiting' : done?.inProgress ? 'in-progress' : 'ok', done?.deferUntil ?? null);
           log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
         } catch (error) {
           const failed = asWatchError(error);
@@ -16566,7 +16599,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
   });
 }
 
-return Object.freeze({ SPREAD_LIST_ROWS, createWatchEngine });
+return Object.freeze({ SPREAD_LIST_ROWS, FRIEND_LIST_RESERVE, createWatchEngine });
 })();
 localModules["extension/watch/snapshot.js"] = (() => {
 const { describeEvent } = localModules["extension/watch/change-engine.js"];

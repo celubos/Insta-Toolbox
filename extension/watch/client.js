@@ -30,10 +30,15 @@ export function createRequestBudget({ perHour = DEFAULT_REQUESTS_PER_HOUR, now =
     stamps = stamps.filter((stamp) => stamp > cutoff);
   };
   return {
-    take() {
+    // `reserve`: requests this caller must leave for others. A friend's long
+    // list stops there, so your own lists and DMs keep running.
+    take({ reserve = 0 } = {}) {
       prune();
-      if (stamps.length >= limit) {
-        throw new WatchError('budget', 'Hourly request limit reached.', { retryAfterMs: stamps[0] + HOUR - now() });
+      const floor = Math.max(0, Math.min(limit - 1, Number.isSafeInteger(reserve) ? reserve : 0));
+      if (stamps.length >= limit - floor) {
+        const freeing = stamps[Math.max(0, stamps.length - (limit - floor))];
+        throw new WatchError('budget', floor ? 'Saving requests for your own lists and DMs.' : 'Hourly request limit reached.',
+          { retryAfterMs: Math.max(1_000, freeing + HOUR - now()), detail: floor ? 'reserve' : '' });
       }
       stamps.push(now());
     },
@@ -97,8 +102,8 @@ export function createInstagramClient({
   let cachedSession = null;
   let logger = log;
 
-  async function send({ method, url, headers = {}, body = undefined, expect, route, label, signal }) {
-    budget.take();
+  async function send({ method, url, headers = {}, body = undefined, expect, route, label, signal, reserve = 0 }) {
+    budget.take({ reserve });
     const started = now();
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -158,7 +163,7 @@ export function createInstagramClient({
     }
   }
 
-  async function get(path, { params = {}, expect = 'json', label = '', signal } = {}) {
+  async function get(path, { params = {}, expect = 'json', label = '', signal, reserve = 0 } = {}) {
     const url = new URL(path, INSTAGRAM_ORIGIN);
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
@@ -167,7 +172,7 @@ export function createInstagramClient({
     const headers = expect === 'json'
       ? { 'X-ASBD-ID': INSTAGRAM_WEB_ASBD_ID, 'X-IG-App-ID': INSTAGRAM_WEB_APP_ID, 'X-Requested-With': 'XMLHttpRequest' }
       : {};
-    return withRetry(() => send({ method: 'GET', url: url.href, headers, expect, route, label, signal }));
+    return withRetry(() => send({ method: 'GET', url: url.href, headers, expect, route, label, signal, reserve }));
   }
 
   async function session({ force = false, signal } = {}) {

@@ -65,6 +65,8 @@ export async function readList({
   // checkpoint and the next call adds a pass, so one person's long list never
   // spends the whole hourly request budget in one go (seen live 2026-12-01).
   spreadPassesAbove = Infinity,
+  // Requests to leave in the hourly budget (see createRequestBudget).
+  reserve = 0,
 }) {
   if (!LIST_TYPES.includes(list)) throw new WatchError('blocked-request', 'Unknown list type.');
   const state = validCheckpoint(checkpoint, userId, list) ? structuredClone(checkpoint) : emptyCheckpoint(userId, list);
@@ -77,7 +79,7 @@ export async function readList({
       const params = { count: PAGE_SIZE, search_surface: 'follow_list_page', query: '', enable_groups: 'true' };
       if (list === 'following') params.includes_hashtags = 'false';
       if (pass.cursor) params.max_id = pass.cursor;
-      const answer = await client.get(`/api/v1/friendships/${userId}/${list}/`, { params, expect: 'json', label, signal });
+      const answer = await client.get(`/api/v1/friendships/${userId}/${list}/`, { params, expect: 'json', label, signal, reserve });
       const page = parseFriendshipPage(answer.json);
       if (page.limited) {
         await onCheckpoint(null);

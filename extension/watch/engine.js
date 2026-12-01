@@ -27,6 +27,9 @@ export const SPREAD_LIST_ROWS = 500;
 const CONTINUE_AFTER_MS = 5 * MINUTE;
 // A profile read this recent settles whether an empty list is shown to you.
 const PROFILE_FRESH_MS = 6 * 60 * 60_000;
+// Requests a friend's list read leaves in the hourly budget, for your own
+// lists, DMs and profile checks. It resumes from its checkpoint later.
+export const FRIEND_LIST_RESERVE = 60;
 const KEEP_MODES = new Set(['record', 'text', 'thumbnail', 'media']);
 const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
@@ -78,6 +81,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       checkpoint: checkpoints[key] || null,
       signal,
       spreadPassesAbove: SPREAD_LIST_ROWS,
+      reserve: subject.isOwner ? 0 : FRIEND_LIST_RESERVE,
       label: `${subject.isOwner ? 'you' : `@${subject.username}`} ${list}`,
       onCheckpoint: (state) => store.transact(['checkpoints'], ({ checkpoints: doc }) => {
         if (state) doc[key] = state;
@@ -146,6 +150,12 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
   async function runLists(subject, signal) {
     let failure = null;
     let inProgress = false;
+    let deferUntil = null;
+    if (!subject.isOwner) {
+      await store.transact(['meta'], ({ meta }) => {
+        if (meta.personStatus[subject.id]?.waiting) delete meta.personStatus[subject.id].waiting;
+      });
+    }
     for (const list of LIST_TYPES) {
       try {
         const read = await readOneList(subject, list, signal);
@@ -178,6 +188,15 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
         }
       } catch (error) {
         const failed = asWatchError(error);
+        // A friend's list reached the budget reserve: it waits, from its
+        // checkpoint, instead of pausing everything.
+        if (failed.kind === 'budget' && failed.detail === 'reserve') {
+          deferUntil = now() + (failed.retryAfterMs || 15 * MINUTE);
+          await store.transact(['meta'], ({ meta }) => {
+            meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}), waiting: { list, until: deferUntil } };
+          });
+          break;
+        }
         if (GLOBAL_STOP_KINDS.has(failed.kind) || failed.kind === 'aborted') throw failed;
         failure = failed;
         await store.transact(['meta'], ({ meta }) => {
@@ -187,7 +206,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       }
     }
     if (failure) throw failure;
-    return { inProgress };
+    return { inProgress, deferUntil };
   }
 
   function scopeFilter(settings) {
@@ -356,16 +375,19 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
   // One-off jobs (classify, a DM thread) leave their own queues; periodic
   // ones record when they ran. A failed periodic job comes back in 15
   // minutes instead of a whole interval later.
-  async function markJob(job, outcome) {
+  // `dueAt`: when the job should run next (a list waiting for the budget).
+  async function markJob(job, outcome, dueAt = null) {
     if (job.type === 'classify' || job.type === 'dm-thread' || job.type === 'recheck') return;
     await store.transact(['meta'], ({ meta }) => {
       const previous = meta.jobs[job.key] || {};
       const at = now();
       const retrySoon = outcome !== 'ok' && outcome !== 'in-progress' && job.intervalMs > 15 * MINUTE;
       const continueSoon = outcome === 'in-progress' && job.intervalMs > CONTINUE_AFTER_MS;
+      const lastRunAt = Number.isFinite(dueAt) ? Math.min(at, dueAt - job.intervalMs)
+        : continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at;
       meta.jobs[job.key] = {
         ...previous,
-        lastRunAt: continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at,
+        lastRunAt,
         outcome,
         manualAt: null,
       };
@@ -456,7 +478,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
         try {
           await bindOwner(signal);
           const done = await runJob(job, signal);
-          await markJob(job, done?.inProgress ? 'in-progress' : 'ok');
+          await markJob(job, done?.deferUntil ? 'waiting' : done?.inProgress ? 'in-progress' : 'ok', done?.deferUntil ?? null);
           log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
         } catch (error) {
           const failed = asWatchError(error);

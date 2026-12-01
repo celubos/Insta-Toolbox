@@ -457,10 +457,25 @@ test('posts: only an exact count that drops is reported', () => {
 
 const meta = (overrides = {}) => ({ owner: { id: '100', username: 'owner_name' }, people: [], jobs: {}, settings: structuredClone(DEFAULT_SETTINGS), ...overrides });
 
-test('cadence: your lists every 15 minutes, friends hourly or 3-hourly by size', () => {
+test('the hourly budget keeps a reserve when a caller asks for one', () => {
+  let clock = 1_000_000;
+  const budget = createRequestBudget({ perHour: 100, now: () => clock });
+  for (let index = 0; index < 40; index += 1) { budget.take({ reserve: 60 }); clock += 1_000; }
+  assert.throws(() => budget.take({ reserve: 60 }), (error) => error.kind === 'budget' && error.detail === 'reserve'
+    && error.retryAfterMs === 1_000_000 + 60 * MINUTE - clock);
+  budget.take();
+  assert.equal(budget.remaining(), 59, 'others still use the reserve');
+  for (let index = 0; index < 59; index += 1) budget.take();
+  assert.throws(() => budget.take(), (error) => error.kind === 'budget' && error.detail === '');
+});
+
+test('cadence: your lists every 15 minutes, friends every 1, 3 or 6 hours by list size', () => {
   assert.equal(listIntervalMs({ isOwner: true }), 15 * MINUTE);
   assert.equal(listIntervalMs({ isOwner: false, largestList: 200 }), HOUR);
-  assert.equal(listIntervalMs({ isOwner: false, largestList: 5000 }), 3 * HOUR);
+  // Live 2026-12-01: a friend with 1,403 followers and 1,399 following used
+  // the whole hourly budget at the old hourly cadence.
+  assert.equal(listIntervalMs({ isOwner: false, largestList: 1403 }), 3 * HOUR);
+  assert.equal(listIntervalMs({ isOwner: false, largestList: 5000 }), 6 * HOUR);
   assert.equal(listIntervalMs({ isOwner: false }, { ...DEFAULT_SETTINGS, cadence: 'fixed', fixedMinutes: 30 }), 30 * MINUTE);
   assert.equal(canAddFriend(9), true);
   assert.equal(canAddFriend(10), false);

@@ -51,7 +51,7 @@ Setup happens in the app. It asks whether Insta Toolbox should start with Window
 | What | How often |
 |---|---|
 | Your own lists | Every 15 minutes |
-| Each friend | Every hour, or every 3 hours when their lists have 1,500 or more accounts |
+| Each friend | Every hour; every 3 hours when a list has 500 or more accounts, every 6 hours at 2,000 or more |
 | Stories | Every 2 hours |
 | Post counts | Every 6 hours |
 
@@ -59,7 +59,7 @@ Setup happens in the app. It asks whether Insta Toolbox should start with Window
 
 **Order:** whoever has waited longest is read first. One person failing never stops the others; that person is retried in 15 minutes.
 
-**Request budget:** an hourly budget (240 requests by default) caps all reads. If Instagram asks Watch to slow down, everything pauses for 15 minutes, then 1, 3 and 6 hours if it happens again. The status says until when.
+**Request budget:** an hourly budget (240 requests by default) caps all reads. Instagram serves lists 25 accounts at a time, so a long list costs many requests; a friend's list read always leaves 60 of them for your own lists and DMs, and picks up where it stopped when the budget frees up. If Instagram asks Watch to slow down, everything pauses for 15 minutes, then 1, 3 and 6 hours if it happens again. The status says until when.
 
 **Number of people:** up to 10 by default. You can lift the limit; a single pop-up shows how often each person would then be read.
 

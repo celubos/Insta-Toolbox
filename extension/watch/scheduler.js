@@ -12,7 +12,10 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 export const DEFAULT_FRIEND_LIMIT = 10;
-export const LARGE_LIST_ROWS = 1_500;
+// Friends with long lists are read less often: a read costs about one
+// request per 25 accounts per pass, and the hourly budget is shared.
+export const LARGE_LIST_ROWS = 500;
+export const HUGE_LIST_ROWS = 2_000;
 export const BACKOFF_STEPS_MS = Object.freeze([15 * MINUTE, HOUR, 3 * HOUR, 6 * HOUR]);
 export const BACKOFF_RESET_MS = 6 * HOUR;
 export const DM_POLL_CHOICES_MINUTES = Object.freeze([2, 5, 15, 30]);
@@ -39,6 +42,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {
   if (settings.cadence === 'fixed') return Math.max(15, settings.fixedMinutes || 30) * MINUTE;
   if (isOwner) return 15 * MINUTE;
+  if (largestList >= HUGE_LIST_ROWS) return 6 * HOUR;
   return largestList >= LARGE_LIST_ROWS ? 3 * HOUR : HOUR;
 }
 

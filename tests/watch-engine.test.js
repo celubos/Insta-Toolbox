@@ -81,19 +81,19 @@ function memoryKv() {
   return { data, get: async (key) => structuredClone(data.get(key)), set: async (key, value) => { data.set(key, structuredClone(value)); }, remove: async (key) => { data.delete(key); } };
 }
 
-async function setup({ people = [], settings = {} } = {}) {
+async function setup({ people = [], settings = {}, perHour = 10_000 } = {}) {
   const { world, fetchImpl } = fakeInstagram();
   const clock = { now: Date.UTC(2026, 11, 2, 9) };
   const now = () => clock.now;
   const kv = memoryKv();
   const store = createWatchStore({ kv, namespace: 'acct-100', now });
-  const client = createInstagramClient({ fetchImpl, now, sleep: async () => {}, budget: createRequestBudget({ perHour: 10_000, now }) });
+  const client = createInstagramClient({ fetchImpl, now, sleep: async () => {}, budget: createRequestBudget({ perHour, now }) });
   const alerts = [];
   const engine = createWatchEngine({ client, store, now, onEvents: (events) => alerts.push(...events) });
   await engine.updateSettings({ track: { stories: false, posts: false, dms: false }, ...settings });
   for (const person of people) await engine.addPerson(person);
   await engine.completeSetup();
-  return { world, clock, store, engine, alerts, kv };
+  return { world, clock, store, engine, alerts, kv, client };
 }
 
 const ids = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => String(from + index));
@@ -356,6 +356,35 @@ test('a friend list Instagram does not show you is never a baseline, so showing 
   await empty.engine.tick();
   assert.equal((await empty.store.read('meta')).personStatus['300'].followers.whole, true);
   assert.ok((await empty.store.read('lists'))['300:followers'].baseline, 'a real empty list is a baseline');
+});
+
+test('a friend\'s long list stops at the budget reserve and waits; your own lists and DMs keep running', async () => {
+  // Live 2026-12-01: one friend's 1,403 + 1,399 accounts used the whole
+  // hourly budget, and Watch paused everything for 46 minutes.
+  const ctx = await setup({ people: [{ id: '200', username: 'big_friend' }], perHour: 100, settings: { requestsPerHour: 100 } });
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'], '200:followers': ids(1, 1400), '200:following': ids(5001, 6400) };
+  await ctx.engine.tick({ maxJobs: 10 });
+  let meta = await ctx.store.read('meta');
+  assert.notEqual(meta.status.state, 'paused', 'nothing is paused');
+  assert.ok(!(meta.backoff?.until > ctx.clock.now), 'no back-off is set');
+  assert.ok(meta.personStatus['200'].waiting.until > ctx.clock.now, 'the friend waits for the budget');
+  assert.equal(meta.jobs['lists:200'].outcome, 'waiting');
+  const friendReads = ctx.world.requests.filter((request) => request.includes('/friendships/200/')).length;
+  assert.ok(friendReads > 0 && friendReads <= 40, `the friend stops at the 60-request reserve (read ${friendReads})`);
+  assert.ok(meta.personStatus['100'].followers.whole, 'your own lists were read');
+
+  // Your own lists come round again before the friend's wait ends, and run.
+  const before = ctx.world.requests.length;
+  ctx.clock.now += 16 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 10 });
+  meta = await ctx.store.read('meta');
+  assert.ok(ctx.world.requests.slice(before).some((request) => request.includes('/100/')), 'your lists are read');
+  assert.ok(!ctx.world.requests.slice(before).some((request) => request.includes('/200/')), 'the friend still waits');
+
+  // Once the budget frees up, the friend's read carries on from its checkpoint.
+  ctx.clock.now = meta.personStatus['200'].waiting.until + 1;
+  await ctx.engine.tick({ maxJobs: 10 });
+  assert.ok(ctx.world.requests.slice(before).some((request) => request.includes('/200/')), 'the friend\'s read continues');
 });
 
 test('a long friend list is read in steps between other reads, then becomes the baseline', async () => {

@@ -557,9 +557,11 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
   }).filter(Boolean);
   const times = LISTS.map((list) => status[list]?.at).filter(Number.isFinite);
   const hidden = LISTS.reduce((sum, list) => sum + (Number(status[list]?.hidden) || 0), 0);
-  const readText = times.length
+  const waiting = Number(status.waiting?.until) > now
+    ? ` Paused to save requests for your own lists and DMs; continues around ${formatTime(status.waiting.until, locale)}.` : '';
+  const readText = (times.length
     ? `Read ${formatAgo(Math.max(...times), now)}.${hidden ? ` Instagram hides ${hidden.toLocaleString(locale)} account${hidden === 1 ? '' : 's'} from these lists.` : ''}`
-    : '';
+    : '') + waiting;
   const partialList = LISTS.find((list) => status[list] && status[list].whole === false && !notShown.includes(list));
   const why = partialList ? PARTIAL_WORDS[status[partialList].reason] : '';
   const error = status.error;
