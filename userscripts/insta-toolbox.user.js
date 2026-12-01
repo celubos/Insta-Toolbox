@@ -15712,7 +15712,8 @@ localModules["extension/watch/scheduler.js"] = (() => {
 // What Watch reads next, and when. Pure planning; the runner does the reads.
 //
 // - Your own lists: every 15 minutes (adaptive) or the fixed interval.
-// - Each friend: every hour, or every 3 hours when their lists are large.
+// - Each friend: every hour; every 3 hours from 500 accounts in a list, every
+//   6 hours from 2,000.
 // - DMs: the inbox every few minutes (setting); threads only when they change.
 // - Stories: every 2 hours while friends are watched.
 // - Removed accounts get one profile check; unavailable ones a daily recheck.
