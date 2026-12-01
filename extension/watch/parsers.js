@@ -38,11 +38,53 @@ export function jazoest(token) {
   return `2${sum}`;
 }
 
+// The JSON object that starts at the first "{" after `from`, read with
+// string-aware brace matching, or '' when it does not close within `limit`.
+export function objectTextAfter(text, from, limit = 60_000) {
+  const start = text.indexOf('{', from);
+  if (start < 0 || start - from > 40) return '';
+  let depth = 0;
+  let inString = false;
+  const end = Math.min(text.length, start + limit);
+  for (let index = start; index < end; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === '\\') index += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return '';
+}
+
+// One "PolarisViewer" config: its data object's id and username. Instagram
+// puts long profile-photo addresses before the username, so the whole object
+// is read, not a fixed slice.
+function viewerRecord(text, index) {
+  const objectText = objectTextAfter(text, index + '"PolarisViewer"'.length);
+  if (objectText) {
+    try {
+      const data = JSON.parse(objectText)?.data;
+      if (data && typeof data === 'object') {
+        return { id: cleanId(typeof data.id === 'string' ? data.id : ''), username: cleanUsername(data.username) };
+      }
+    } catch { /* fall through to the field search */ }
+  }
+  const part = objectText || text.slice(index, index + 700);
+  return { id: cleanId(part.match(/"id":"(\d+)"/)?.[1] || ''), username: cleanUsername(part.match(/"username":"([^"]+)"/)?.[1]) };
+}
+
 export function parseHomeSession(html) {
   const text = String(html || '');
-  const viewerWindows = [...text.matchAll(/"PolarisViewer"/g)].map((match) => text.slice(match.index, match.index + 700));
-  const viewerIds = unique(viewerWindows.map((part) => part.match(/"id":"(\d+)"/)?.[1]).filter(Boolean));
-  const viewerNames = unique(viewerWindows.map((part) => cleanUsername(part.match(/"username":"([^"]+)"/)?.[1])).filter(Boolean));
+  const viewers = [...text.matchAll(/"PolarisViewer"/g)].map((match) => viewerRecord(text, match.index));
+  const viewerIds = unique(viewers.map((viewer) => viewer.id).filter(Boolean));
+  const viewerNames = unique(viewers.map((viewer) => viewer.username).filter(Boolean));
   const scopedIds = unique([...text.matchAll(/"appScopedIdentity":"(\d+)"/g)].map((match) => match[1]));
   const bound = viewerIds.length === 1 && scopedIds.length === 1 && viewerIds[0] === scopedIds[0];
   const tokens = {

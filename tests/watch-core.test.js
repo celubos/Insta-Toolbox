@@ -10,7 +10,7 @@ import { WatchError, describeError } from '../extension/watch/errors.js';
 import { importFriendWatch47 } from '../extension/watch/import-47.js';
 import { readList } from '../extension/watch/list-reader.js';
 import {
-  jazoest, mediaIdTime, parseDirectThreads, parseFriendshipPage, parseGraphqlText, parseHomeSession, parseProfileHtml, parseReelsTray,
+  jazoest, mediaIdTime, objectTextAfter, parseDirectThreads, parseFriendshipPage, parseGraphqlText, parseHomeSession, parseProfileHtml, parseReelsTray,
 } from '../extension/watch/parsers.js';
 import {
   BACKOFF_STEPS_MS, DEFAULT_SETTINGS, backoffAfterLimit, canAddFriend, estimateFriendCycle, listIntervalMs, nextJob, planJobs,
@@ -73,6 +73,21 @@ test('the home page binds the signed-in account only when both records agree', (
   assert.equal(parseHomeSession(`<html>${'y'.repeat(2000)}</html>`).state, 'signed-out');
   assert.equal(parseHomeSession('').state, 'unknown');
   assert.equal(jazoest('ab'), `2${97 + 98}`);
+});
+
+test('the username is found however far into the viewer record Instagram puts it', () => {
+  // Live 2026-12-01: two 624-character profile-photo addresses came first,
+  // and "username" sat about 2,000 characters in.
+  const photo = `https://scontent.cdninstagram.com/v/${'a'.repeat(560)}?x=1\\u0026y={2}`;
+  const html = `<html>${'x'.repeat(1200)}<script type="application/json">{"require":[["PolarisViewer",[],{"data":{"biography":"brace } and quote \\" inside",`
+    + `"id":"100","profile_pic_url":"${photo}","profile_pic_url_hd":"${photo}","username":"owner_name","full_name":"Owner"}}]]}</script>`
+    + '<script>{"appScopedIdentity":"100"}</script><script>{"username":"someone_else"}</script></html>';
+  const bound = parseHomeSession(html);
+  assert.equal(bound.state, 'bound');
+  assert.equal(bound.viewerId, '100');
+  assert.equal(bound.username, 'owner_name');
+  assert.equal(objectTextAfter('"PolarisViewer",[],{"a":"}"}', 15), '{"a":"}"}');
+  assert.equal(objectTextAfter('"PolarisViewer",[],{"a":1', 15), '', 'an unclosed object is not read');
 });
 
 test('list pages keep exact IDs and usernames and flag limited lists', () => {
