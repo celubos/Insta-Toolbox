@@ -566,7 +566,8 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
   const why = partialList ? PARTIAL_WORDS[status[partialList].reason] : '';
   const error = status.error;
   return {
-    countsText: counts.length ? counts.join(' · ') : (error?.text || notShown.length ? '' : 'Waiting for the first read.'),
+    countsText: counts.length ? counts.join(' · ') : (error?.text || notShown.length ? '' : readingText(status.reading, locale) || 'Waiting for the first read.'),
+    progressText: counts.length ? readingText(status.reading, locale) : '',
     readText,
     partialNote: [
       notShown.length ? notShownText(notShown) : '',
@@ -575,6 +576,13 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
     errorText: error?.text ? `${LISTS.includes(error.list) ? `${listTitle(error.list)}: ` : ''}${error.text} Will retry.` : '',
     unavailableText: status.profile?.exists === false ? 'Instagram says this account is not available.' : '',
   };
+}
+
+// A long list read in steps, one pass per check.
+export function readingText(reading, locale = undefined) {
+  if (!reading || !LISTS.includes(reading.list)) return '';
+  const seen = Number(reading.seen) || 0;
+  return `Reading ${reading.list === 'followers' ? 'followers' : 'following'} in steps to spare requests: pass ${Number(reading.pass) || 1}, ${seen.toLocaleString(locale)} account${seen === 1 ? '' : 's'} so far.`;
 }
 
 export function notShownText(lists) {

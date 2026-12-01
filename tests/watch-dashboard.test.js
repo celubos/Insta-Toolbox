@@ -332,6 +332,15 @@ test('the desktop app gets its own setup steps, worded for the app', () => {
   assert.equal(loginItemTitle('darwin'), 'Open at login');
 });
 
+test('a long list read in steps shows its progress, not "waiting"', () => {
+  const first = personSummary({ status: { reading: { list: 'following', pass: 3, seen: 1163, at: 1 } } }, { now: 2, locale: 'en-US' });
+  assert.equal(first.countsText, 'Reading following in steps to spare requests: pass 3, 1,163 accounts so far.');
+  const later = personSummary({ counts: { followers: 1403 }, status: { followers: { at: 1, whole: true, count: 1403 }, reading: { list: 'following', pass: 2, seen: 10, at: 1 } } }, { now: 2, locale: 'en-US' });
+  assert.equal(later.countsText, '1,403 followers');
+  assert.match(later.progressText, /^Reading following in steps/);
+  assert.equal(personSummary({ status: {} }).countsText, 'Waiting for the first read.');
+});
+
 test('a person whose lists Instagram does not show says so instead of counting zero', () => {
   const both = personSummary({ status: { followers: { at: 1, whole: false, reason: 'not-shown', count: 0 }, following: { at: 1, whole: false, reason: 'not-shown', count: 0 } } }, { now: 2 });
   assert.equal(both.countsText, '');

@@ -825,6 +825,7 @@ function personCard(person) {
     el('h3', { class: 'card-title' }, profileLink(person.username, `person:${person.id}`), person.isOwner ? el('span', { class: 'chip' }, 'You') : null),
     el('p', { class: 'counts' }, summary.countsText),
     summary.readText ? el('p', { class: 'muted small' }, summary.readText) : null,
+    summary.progressText ? el('p', { class: 'muted small' }, summary.progressText) : null,
     summary.partialNote ? el('p', { class: 'muted small' }, summary.partialNote) : null,
     summary.errorText ? el('p', { class: 'error-text small' }, summary.errorText) : null,
     summary.unavailableText ? el('p', { class: 'warn-text small' }, summary.unavailableText) : null);
