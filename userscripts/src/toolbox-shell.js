@@ -16,7 +16,7 @@
     'accounts', 'about', 'api', 'developer', 'direct', 'emails', 'explore',
     'legal', 'privacy', 'reels', 'settings', 'stories', 'terms', 'web',
   ]);
-  const VIEWS = ['checker', 'account', 'messages'];
+  const VIEWS = ['checker', 'watch', 'account', 'messages'];
   const ACCENTS = new Set(['rose', 'violet', 'blue']);
   const BLURS = new Set(['none', 'soft', 'strong']);
   const LAUNCHER_SIZES = new Set(['standard', 'large']);
@@ -373,6 +373,8 @@
   let preferences = normalizePreferences(GM_getValue(PREFERENCES_KEY, preferencesDefaults()));
   let cleanupPreferences = cleanupSettings.normalize(GM_getValue(cleanupSettings.STORAGE_KEY, null));
   let lastFocusedElement = null;
+  // Friend Watch marks changes seen only while its tab is on screen.
+  let friendWatchShown = false;
   const CHECKER_RESULTS_PAGE_SIZE = 25;
   const CHECKER_CATEGORY_KEYS = Object.freeze({
     'not-following-me-back': 'notFollowingMeBack',
@@ -745,14 +747,17 @@
       .header:active { cursor: grabbing; }
       .header button, .header select, .header summary, .header input { cursor: default; }
       .header h1 { margin: 0; min-width: 0; overflow-wrap: normal; word-break: keep-all; font-size: 16px; line-height: 1.15; white-space: nowrap; }
-      .tabs { display: grid; grid-template-columns: repeat(3,minmax(44px,1fr)); border-bottom: 1px solid var(--insta-toolbox-line, #d8ddd4); background: color-mix(in srgb, var(--insta-toolbox-bg-sunken, #eef1ec) var(--insta-toolbox-alpha-strong), transparent); }
+      .tabs { display: grid; grid-template-columns: repeat(4,minmax(44px,1fr)); border-bottom: 1px solid var(--insta-toolbox-line, #d8ddd4); background: color-mix(in srgb, var(--insta-toolbox-bg-sunken, #eef1ec) var(--insta-toolbox-alpha-strong), transparent); }
       .tab { position: relative; transition: background var(--insta-toolbox-motion-fast, 120ms) var(--insta-toolbox-ease, ease), color var(--insta-toolbox-motion-fast, 120ms) var(--insta-toolbox-ease, ease); min-height: 48px; border: 0; border-bottom: 3px solid transparent; padding: 6px 3px; background: transparent; color: var(--insta-toolbox-text-muted, #616a61); font-size: 11px; font-weight: 700; }
       .tab[aria-selected="true"] { border-bottom-color: var(--insta-toolbox-accent, #b83d67); color: var(--insta-toolbox-text, #172018); background: color-mix(in srgb, var(--insta-toolbox-bg-raised, #fff) 72%, transparent); }
+      .tab-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--insta-toolbox-accent); color: var(--insta-toolbox-on-accent); font-size: 10px; font-weight: 800; line-height: 1; vertical-align: 1px; }
+      .launcher-badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; display: grid; place-items: center; border-radius: 999px; background: var(--insta-toolbox-accent); color: var(--insta-toolbox-on-accent); font-size: 11px; font-weight: 800; box-shadow: 0 0 0 2px var(--insta-toolbox-bg); }
       .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
       .view { padding: 16px; }
       .lead { margin: 0 0 12px; color: var(--insta-toolbox-text-muted, #606960); font-size: 12px; }
       .card { margin-bottom: 10px; border: 1px solid var(--insta-toolbox-line, #d8ddd4); border-radius: 10px; padding: 12px; background: color-mix(in srgb, var(--insta-toolbox-bg-raised, #fff) var(--insta-toolbox-alpha-strong), transparent); }
       .card h2, .card h3 { margin: 0 0 6px; font-size: 15px; }
+      .card:empty { display: none; }
       .card p { margin: 4px 0 0; color: var(--insta-toolbox-text-muted, #687068); font-size: 12px; overflow-wrap: break-word; word-break: normal; }
       .card > strong, .card > span { display: block; }
       .card > strong + span { margin-top: 4px; }
@@ -900,7 +905,7 @@
       @media (forced-colors: active) { .panel,.card,.tool,.metric,.header,.footer,.run-panel,.confirm-dialog,.settings-dialog { background:Canvas; } .panel,.card,.tool,.metric,.confirm-dialog,.settings-dialog { border:2px solid CanvasText; } .tab:focus-visible { outline:2px solid Highlight; outline-offset:-3px; box-shadow:none; } }
       @media (forced-colors: active) { .settings-inline > summary, .settings-section > label, .setting-option > label { color: CanvasText; } }
     </style>
-    <button class="launcher" type="button" data-action="open" aria-label="Open Insta Toolbox; drag or use arrow keys to move" aria-expanded="false" title="Drag to move · Click to open">IT</button>
+    <button class="launcher" type="button" data-action="open" aria-label="Open Insta Toolbox; drag or use arrow keys to move" aria-expanded="false" title="Drag to move · Click to open">IT<span class="launcher-badge" data-role="launcher-badge" aria-hidden="true" hidden></span></button>
     <aside class="panel" aria-label="Insta Toolbox" hidden>
       <header class="header">
         <button class="handle" type="button" data-role="move" aria-label="Move toolbox; use arrow keys for precise movement" title="Drag to move">✥</button>
@@ -917,6 +922,7 @@
       </div>
       <nav class="tabs" role="tablist" aria-label="Insta Toolbox tools">
         <button id="insta-toolbox-tab-checker" class="tab" type="button" role="tab" data-view="checker" aria-controls="insta-toolbox-panel-checker" aria-selected="true" tabindex="0">Mutual Checker</button>
+        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Friend Watch<span class="tab-badge" data-role="friend-watch-badge" aria-hidden="true" hidden></span></button>
         <button id="insta-toolbox-tab-account" class="tab" type="button" role="tab" data-view="account" aria-controls="insta-toolbox-panel-account" aria-selected="false" tabindex="-1">Presence</button>
         <button id="insta-toolbox-tab-messages" class="tab" type="button" role="tab" data-view="messages" aria-controls="insta-toolbox-panel-messages" aria-selected="false" tabindex="-1">DM Unsend</button>
       </nav>
@@ -926,9 +932,10 @@
           <div class="card" data-role="comparison"></div>
           <div data-role="loaded-insights"></div>
           <section class="card comparison-browser" data-role="comparison-browser" aria-labelledby="insta-toolbox-comparison-browser-title" hidden><h2 id="insta-toolbox-comparison-browser-title">Comparison list</h2><div class="comparison-controls"><div class="field"><label for="insta-toolbox-comparison-category">Show accounts</label><select id="insta-toolbox-comparison-category" data-role="comparison-category" aria-controls="insta-toolbox-comparison-list"><option value="not-following-me-back">Don't follow you back</option><option value="i-do-not-follow-back">You don't follow back</option><option value="mutuals">Mutuals</option></select></div><div class="field"><label for="insta-toolbox-filter">Find a username</label><input id="insta-toolbox-filter" type="search" inputmode="search" autocomplete="off" spellcheck="false" placeholder="Search usernames" data-role="result-filter" aria-controls="insta-toolbox-comparison-list"></div></div><p id="insta-toolbox-comparison-count" class="comparison-count" data-role="comparison-count" tabindex="-1"></p><ul id="insta-toolbox-comparison-list" class="list comparison-list" data-role="comparison-list" aria-describedby="insta-toolbox-comparison-count"></ul><button class="button quiet comparison-more" type="button" data-action="show-more-comparison" data-role="comparison-more" hidden>Show more</button></section>
-          <details class="settings-inline" data-role="friend-watch-section"><summary>Friend Watch</summary><div data-role="friend-watch"></div></details>
+          
           <details class="settings-inline"><summary>Capture lists and export</summary><p class="lead">If the account check fails, open Followers or Following and scan that list.</p><ol class="steps" data-role="checker-steps"><li class="step" data-step="following"><span class="step-num">1</span><div class="step-body"><strong>Scan Following</strong><span data-role="step-following">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-following">Scan Following</button></li><li class="step" data-step="followers"><span class="step-num">2</span><div class="step-body"><strong>Scan Followers</strong><span data-role="step-followers">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-followers">Scan Followers</button></li><li class="step" data-step="compare"><span class="step-num">3</span><div class="step-body"><strong>Compare</strong><span data-role="step-compare">Scan both lists first</span></div></li></ol><ul class="list" data-role="capture-list"></ul><div class="toolbar"><button class="button quiet" type="button" data-action="capture">Capture visible rows</button><button class="button quiet" type="button" data-action="download-list">Download raw list</button><button class="button quiet" type="button" data-action="download-comparison-json">Download JSON</button><button class="button quiet" type="button" data-action="clear-capture">Clear checker</button></div><div class="field"><label for="insta-toolbox-list-type">Raw list</label><select id="insta-toolbox-list-type" data-role="list-type"><option value="following">Following</option><option value="followers">Followers</option></select></div></details></section>
-        <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div></section>
+        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="friend-watch"></div></section>
+        <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div><div class="card" data-role="presence-growth"></div></section>
         <section id="insta-toolbox-panel-messages" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-messages" data-panel="messages" hidden><p class="lead">Remove messages you sent in this conversation.</p><div class="toolbar"><button class="button danger big" type="button" data-action="run-unsend" data-role="unsend-primary">Unsend DMs</button></div>
           <div class="card" data-role="dm-summary" hidden><strong data-role="dm-summary-title"></strong><span data-role="dm-summary-detail"></span></div>
           <div class="setting-option" data-role="unsend-reactions-option" hidden><label><input type="checkbox" data-role="unsend-reactions"> Remove my reactions afterward</label></div>
@@ -2161,6 +2168,18 @@
         view: 'account',
       };
     }
+    if (preferences.view === 'watch') {
+      const watching = friendWatch?.snapshot?.();
+      if (!watching?.available) {
+        return { tone: 'warning', title: 'Verify your signed-in account',
+          detail: 'Open Home, then Friend Watch can read your lists.', view: 'watch' };
+      }
+      return watching.running
+        ? { tone: 'ready', title: 'Friend Watch is checking', detail: 'Reading live lists from Instagram. You can keep browsing.', view: 'watch' }
+        : watching.state?.enabled
+          ? { tone: 'ready', title: 'Friend Watch is on', detail: 'Checks run while an Instagram tab is open.', view: 'watch' }
+          : { tone: 'ready', title: 'Friend Watch is off', detail: 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+    }
     if (preferences.view === 'account') {
       return inspectPresenceAccount().accountVerified
         ? { tone: 'ready', title: 'Presence ready',
@@ -2615,7 +2634,7 @@
         const listed = result.listed?.[listType] === true && Number.isSafeInteger(rows);
         const reads = result.passes?.[listType] > 1 ? ` across ${result.passes[listType]} reads` : '';
         if (listed && reason === 'count-mismatch' && Number.isSafeInteger(expected)) {
-          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
+          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you. Instagram updates that profile total only when the page reloads, so after a recent follow or unfollow, reload the profile and check again.`);
           continue;
         }
         if (reason === 'instagram-withheld-rows') {
@@ -4021,7 +4040,8 @@
           return proven.length === 1 ? { ...proven[0], usable: location.origin === 'https://www.instagram.com' } : ordinary;
         };
         presenceGrowthPanel = globalThis.InstaToolboxPresenceGrowthPanel.mount({
-        container: query('[data-role="presence-routine"]'), document,
+        // Below Live Like Me: growth campaigns are the secondary Presence tool.
+        container: query('[data-role="presence-growth"]'), document,
         inspectAccount: inspectPresenceAccount,
         inspectReadAccount: inspectGrowthReadAccount,
         readFollowing: () => state.capture.subjectUsername === inspectPresenceAccount().accountId
@@ -4089,6 +4109,15 @@
   if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
     const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
     const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
+    // Only one Instagram tab runs a check; the others redraw when it saves.
+    const friendWatchListeners = new Set();
+    const listenForFriendWatch = (accountKey) => {
+      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
+      friendWatchListeners.add(accountKey);
+      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
+        if (remote) friendWatchPanel?.render();
+      });
+    };
     friendWatch = globalThis.InstaToolboxFriendWatch.create({
       account: () => {
         const account = inspectPresenceAccount();
@@ -4096,23 +4125,16 @@
           accountKey: account.accountKey, username: account.accountId };
       },
       storage: {
-        read: accountKey => GM_getValue(friendWatchKey(accountKey), null),
+        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
         write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
       },
-      // Background reads never open native dialogs: no native fallback here.
-      readOwn: async ({ username, signal }) => {
-        try {
-          return await engine.fetchFollowerComparison({ username, signal, retryRateLimits: false,
-            maxAccounts: 5_000, maxDurationMs: 10 * 60_000 });
-        } catch (error) {
-          if (error?.lookupRoutesRetired === true) {
-            throw Object.assign(new Error('Friend Watch could not confirm your account on this page. Reload Instagram and try again.'),
-              { code: 'owner-unbound' });
-          }
-          throw error;
-        }
-      },
-      readById: ({ username, userId, signal }) => engine.fetchRelationshipListsById({ username, userId, signal }),
+      // Background reads never open native dialogs and never use the profile
+      // header, whose counters stay stale until Instagram is refreshed. Own
+      // lists are read by the signed-in account's own ID on any page.
+      readOwn: ({ username, signal, lists, onProgress }) => engine.fetchOwnRelationshipLists({ username, signal, lists, onProgress,
+        maxAccounts: 5_000, maxDurationMs: 10 * 60_000 }),
+      readById: ({ username, userId, signal, lists, onProgress }) => engine.fetchRelationshipListsById({ username, userId, signal,
+        lists, onProgress }),
       // One tab runs Friend Watch at a time; the others skip that tick.
       withLock: (name, task) => {
         const locks = globalThis.navigator?.locks;
@@ -4126,16 +4148,28 @@
         new api(title, { body, tag: 'insta-toolbox-friend-watch' });
         return true;
       },
+      // Live Like Me can run for hours through the page itself; list reads do
+      // not touch it, so Friend Watch keeps checking alongside it. It still
+      // waits for other list reads, follow runs and message cleanup.
       busy: () => {
         const dm = dmRunner?.snapshot();
         return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-          || presencePanel?.busy() || presenceGrowthPanel?.busy() || inboxPanel?.busy()
+          || presenceGrowthPanel?.busy() || inboxPanel?.busy()
           || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
           || state.run?.status === 'running');
       },
     });
     friendWatchPanel = globalThis.InstaToolboxFriendWatchPanel.mount({
       container: query('[data-role="friend-watch"]'), document, watch: friendWatch, onStatus: status,
+      onUnseen: (count) => {
+        const label = count > 99 ? '99+' : String(count);
+        for (const badge of [query('[data-role="friend-watch-badge"]'), query('[data-role="launcher-badge"]')]) {
+          if (!badge) continue;
+          badge.textContent = count > 0 ? label : '';
+          badge.hidden = count <= 0;
+        }
+        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Friend Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Friend Watch');
+      },
       onDownload: (snapshot) => {
         const watchState = snapshot?.state;
         if (!watchState) throw new Error('Open Instagram while signed in to download Friend Watch changes.');
@@ -4149,6 +4183,22 @@
       requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
     friendWatch.start();
+    // Keep the status strip in step with Friend Watch while its tab is open.
+    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    // Changes count as seen only while the Friend Watch tab is on screen.
+    const watchSection = query('[data-panel="watch"]');
+    const shellPanel = query('.panel');
+    const syncWatchVisibility = () => {
+      const visible = Boolean(watchSection && shellPanel && !watchSection.hidden && !shellPanel.hidden);
+      if (visible === friendWatchShown) return;
+      friendWatchShown = visible;
+      if (visible) friendWatchPanel.shown(); else friendWatchPanel.hidden();
+    };
+    if (typeof MutationObserver === 'function') {
+      const visibility = new MutationObserver(syncWatchVisibility);
+      for (const node of [watchSection, shellPanel].filter(Boolean)) visibility.observe(node, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    syncWatchVisibility();
   }
   // Instagram renders the signed-in navigation after this script mounts, so
   // wait (bounded) until the own account is provable on this same profile.

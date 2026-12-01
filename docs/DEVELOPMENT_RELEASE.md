@@ -1,24 +1,34 @@
-# Insta Toolbox 4.6.2
+# Insta Toolbox 4.7.0
 
-Version **4.6.2** follows 4.6.1 on the Tampermonkey release channel.
+Version **4.7.0** follows 4.6.2 on the Tampermonkey release channel.
 Extension, desktop and web/PWA packages stay on hold at
 [4.3.1](https://github.com/celubos/Insta-Toolbox/releases/tag/v4.3.1).
 
 ## Install or update
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome 138 or newer, enable **Allow User Scripts** in Tampermonkey's extension details; older Chrome and Edge use Developer Mode.
-2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) or the [commit-pinned 4.6.2 userscript](https://raw.githubusercontent.com/celubos/Insta-Toolbox/a910c6f2e3ca64946c8e1864223e9e6946ccdd3b/userscripts/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
+2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) or the [commit-pinned 4.7.0 userscript](https://raw.githubusercontent.com/celubos/Insta-Toolbox/b726839e4db196e07616b7e116a466df1fa55406/userscripts/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
 3. Reload Instagram and open **IT**. Keep one Insta Toolbox copy enabled.
 
-The pinned file is **946,110 bytes**, SHA-256:
+The pinned file is **989,683 bytes**, SHA-256:
 
-`453b3a98ea0fed88d6208b7c79aa5d78af341e718b5a5557f950bd39d515c900`
+`dffbdafb322c5b5d18db8a2e30f867ebad944f37f7d01c87f781ee85e54a7879`
 
 Tampermonkey checks the stable release URL for updates. A development build
 does not update itself to a later development build; reopen this page instead.
 Existing userscript identity, author and stable update URLs are preserved.
 
-## Changes since 4.6.1
+## Changes since 4.6.2
+
+- **Friend Watch tab and live lists:** Friend Watch has its own tab with a
+  new-changes badge, reads your lists by your account ID instead of the stale
+  profile header, confirms unfollows with a second read in the same check, and
+  checks every 30 minutes by default.
+- **Live Like Me first:** Presence opens on Live Like Me with a live
+  dashboard, a pace choice and optional hourly limits; one unconfirmed result
+  no longer ends a long run.
+
+## Changes in 4.6.2
 
 - **Mutual Checker reads whole lists where Instagram allows it:** shuffled
   lists are re-read and combined until every served account is found, other
@@ -48,12 +58,12 @@ Existing userscript identity, author and stable update URLs are preserved.
   account.
 - **DM Unsend:** recognizes your messages in Instagram's current layout.
 
-See the [changelog](../CHANGELOG.md), [4.6.2 acceptance](acceptance/4.6.2.md)
-and [4.6.2 compatibility](compatibility/4.6.2.md).
+See the [changelog](../CHANGELOG.md), [4.7.0 acceptance](acceptance/4.7.0.md)
+and [4.7.0 compatibility](compatibility/4.7.0.md).
 
 ## Verification
 
 Full local and CI results for the exact candidate are recorded in its pull
-request; live results are in the [acceptance record](acceptance/4.6.2.md).
+request; live results are in the [acceptance record](acceptance/4.7.0.md).
 Publication promotes the exact successful main CI artifacts through the
 protected release workflow.

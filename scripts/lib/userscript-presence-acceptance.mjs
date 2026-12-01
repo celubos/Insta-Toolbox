@@ -123,6 +123,9 @@ export async function acceptUserscriptPresence({
       input.checked = ${JSON.stringify(actions)}.includes(input.getAttribute('data-presence-action'));
       input.dispatchEvent(new Event('change', {bubbles:true}));
     }
+    const mode = root.querySelector('[data-presence-mode]');
+    mode.value = 'session';
+    mode.dispatchEvent(new Event('change', {bubbles:true}));
     const limit = root.querySelector('[data-presence-limit]');
     limit.value = ${JSON.stringify(String(maxActions))};
     limit.dispatchEvent(new Event('change', {bubbles:true}));

@@ -14,6 +14,22 @@ export const PRESENCE_ACTION_LABELS = Object.freeze({
   acceptRequests: 'Accept incoming requests',
 });
 
+// Live Like Me pacing between actions. Normal keeps the original spacing.
+export const PRESENCE_PACES = Object.freeze({
+  normal: Object.freeze({ label: 'Normal', minDelayMs: null, maxDelayMs: null }),
+  relaxed: Object.freeze({ label: 'Relaxed', minDelayMs: 6_000, maxDelayMs: 15_000 }),
+  slow: Object.freeze({ label: 'Slow', minDelayMs: 15_000, maxDelayMs: 45_000 }),
+});
+// With "Stay under hourly limits" on, Live Like Me keeps each activity under
+// an hourly pace so a long run does not trip Instagram action limits. A capped
+// activity waits; the others go on.
+export const LIVE_HOURLY_CAPS = Object.freeze({
+  viewStories: 400, reactStories: 120, likePosts: 120, followPeople: 20, acceptRequests: 40,
+});
+// A live run skips a target whose result could not be confirmed and goes on;
+// this many unconfirmed results in a row still stop it for a look.
+const LIVE_UNCERTAIN_LIMIT = 3;
+const LIVE_UNCERTAIN_COOLDOWN_MS = 2 * 60_000;
 const SESSION_REVIEW_TTL_MS = 15 * 60_000;
 const LIVE_REVIEW_TTL_MS = 12 * 60 * 60_000;
 const MAX_ACTIONS = 50;
@@ -49,6 +65,7 @@ export function normalizePresenceSessionOptions(value = {}) {
   const actions = Object.fromEntries(ACTION_ORDER.map((action) => [action, source.actions?.[action] === true]));
   if (actions.reactStories) actions.viewStories = true;
   const mode = source.mode === 'live' ? 'live' : 'session';
+  const pace = Object.hasOwn(PRESENCE_PACES, source.pace) ? source.pace : 'normal';
   return Object.freeze({
     actions: Object.freeze(actions),
     mode,
@@ -62,6 +79,8 @@ export function normalizePresenceSessionOptions(value = {}) {
       { min: 1, max: 20, fallback: 5 }),
     quietMinutes: boundedInteger(source.quietMinutes,
       { min: 1, max: 120, fallback: 10 }),
+    pace,
+    hourlyLimits: source.hourlyLimits === true,
   });
 }
 
@@ -99,6 +118,7 @@ export function createPresenceSession({
     results: Object.freeze([]), canPause: false,
     canResume: false, canStop: false,
     startedAt: null, expiresAt: null, nextActionAt: null, waitingReason: null,
+    counts: Object.freeze({}), pace: 'normal',
   });
 
   const publish = (patch = {}) => {
@@ -190,6 +210,21 @@ export function createPresenceSession({
       let resultSequence = 0;
       let cursor = 0;
       let verifiedInBurst = 0;
+      let uncertainInRow = 0;
+      const live = review.options.mode === 'live';
+      const counts = Object.fromEntries(review.enabledActions.map(action => [action, 0]));
+      const recent = new Map(review.enabledActions.map(action => [action, []]));
+      const paceDelays = PRESENCE_PACES[review.options.pace] || PRESENCE_PACES.normal;
+      const delayRange = [paceDelays.minDelayMs ?? minDelayMs, paceDelays.maxDelayMs ?? maxDelayMs];
+      // Hourly caps apply to Live Like Me only; a capped activity waits until
+      // its oldest action in the last hour ages out.
+      const cappedUntil = (action) => {
+        if (!live || review.options.hourlyLimits !== true) return 0;
+        const cap = LIVE_HOURLY_CAPS[action];
+        const times = (recent.get(action) || []).filter(at => at > now() - 60 * 60_000);
+        recent.set(action, times);
+        return cap && times.length >= cap ? times[0] + 60 * 60_000 : 0;
+      };
       // Stay on a surface for a short visit instead of bouncing between feed,
       // stories and notifications after every click. Story reactions follow
       // the story they belong to before advancing to the next story.
@@ -216,6 +251,7 @@ export function createPresenceSession({
         mode: review.options.mode, runId, enabledActions: review.enabledActions,
         results, canPause: true, canResume: false, canStop: true,
         startedAt: now(), expiresAt: review.expiresAt,
+        counts: Object.freeze({ ...counts }), pace: review.options.pace,
       });
       try {
         while (!signal.aborted && !reachedLimit() && now() < review.expiresAt) {
@@ -224,13 +260,18 @@ export function createPresenceSession({
           context(review.accountId);
           const action = itinerary[cursor % itinerary.length];
           cursor += 1;
+          for (const value of review.enabledActions) {
+            const until = cappedUntil(value);
+            if (until > (unavailableUntil.get(value) || 0)) unavailableUntil.set(value, until);
+          }
           if ((unavailableUntil.get(action) || 0) > now()) {
             // An empty activity must not make every other activity wait for
             // another identical navigation/readiness timeout in this burst.
             if (review.enabledActions.every(value => (unavailableUntil.get(value) || 0) > now())) {
-              if (review.options.mode !== 'live') break;
+              if (!live) break;
               const next = Math.min(...review.enabledActions.map(value => unavailableUntil.get(value)));
-              publish({ status: 'waiting', current: null, waitingReason: 'no-activities',
+              const capped = review.enabledActions.every(value => cappedUntil(value) > now());
+              publish({ status: 'waiting', current: null, waitingReason: capped ? 'hourly-limit' : 'no-activities',
                 nextActionAt: Math.min(next, review.expiresAt) });
               await waitWithinReview(next - now());
             }
@@ -290,12 +331,25 @@ export function createPresenceSession({
               status: 'completed', reason: text(outcome.reason), at: now(),
               eventId: `${runId}:${++resultSequence}` });
             verifiedInBurst += 1;
-            publish({ completed: state.completed + 1, current: null, results });
+            uncertainInRow = 0;
+            counts[action] = (counts[action] || 0) + 1;
+            recent.get(action)?.push(now());
+            publish({ completed: state.completed + 1, current: null, results, counts: Object.freeze({ ...counts }) });
           } else if (outcome?.skipped === true && outcome?.uncertain !== true) {
             results.unshift({ action, id: candidate.id, label: text(candidate.label),
               status: 'skipped', reason: text(outcome.reason) || 'No longer available', at: now(),
               eventId: `${runId}:${++resultSequence}` });
             publish({ skipped: state.skipped + 1, current: null, results });
+          } else if (live && uncertainInRow + 1 < LIVE_UNCERTAIN_LIMIT) {
+            // Live Like Me runs for hours: one unconfirmed result skips that
+            // target and rests the activity briefly instead of ending the run.
+            // Restrictions still stop it through the context check above.
+            uncertainInRow += 1;
+            unavailableUntil.set(action, now() + LIVE_UNCERTAIN_COOLDOWN_MS);
+            results.unshift({ action, id: candidate.id, label: text(candidate.label),
+              status: 'uncertain', reason: text(outcome?.reason) || 'Not confirmed; skipped',
+              at: now(), eventId: `${runId}:${++resultSequence}` });
+            publish({ uncertain: state.uncertain + 1, current: null, results });
           } else {
             results.unshift({ action, id: candidate.id, label: text(candidate.label),
               status: 'uncertain', reason: text(outcome?.reason) || 'Check Instagram before continuing',
@@ -317,7 +371,7 @@ export function createPresenceSession({
             if (!signal.aborted) publish({ status: 'running' });
             continue;
           }
-          const delay = Math.round(minDelayMs + random() * (maxDelayMs - minDelayMs));
+          const delay = Math.round(delayRange[0] + random() * (delayRange[1] - delayRange[0]));
           publish({ status: 'waiting', current: null, waitingReason: 'spacing',
             nextActionAt: Math.min(now() + delay, review.expiresAt) });
           await waitWithinReview(delay);

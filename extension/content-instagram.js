@@ -1151,6 +1151,7 @@
   async function fetchRelationshipListsById({
     clearTimer = clearTimeout,
     fetchImpl = globalThis.fetch?.bind(globalThis),
+    lists = ['followers', 'following'],
     maxAccounts = 5_000,
     maxDurationMs = 15 * 60_000,
     maxPasses = 6,
@@ -1230,8 +1231,13 @@
             : !read.naturalEnd && read.reason === 'count-unverified' ? 'stalled' : read.reason,
         };
       };
-      const followers = await readList('followers');
-      const following = await readList('following');
+      // A confirmation re-read can ask for one list only; the other is
+      // reported as not read so it can never count as whole.
+      const wanted = new Set((Array.isArray(lists) ? lists : []).filter(type => ['followers', 'following'].includes(type)));
+      if (!wanted.size) throw relationshipError('invalid-username', 'Friend Watch needs at least one list to read.');
+      const skipped = { accounts: [], pages: 0, passes: 0, rows: null, withheld: 0, reason: 'not-read' };
+      const followers = wanted.has('followers') ? await readList('followers') : skipped;
+      const following = wanted.has('following') ? await readList('following') : skipped;
       assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
       return Object.freeze({
         capturedAt: new Date(now()).toISOString(),
@@ -1254,6 +1260,26 @@
     } finally {
       deadline.cleanup();
     }
+  }
+
+  // Friend Watch reads the signed-in account's own lists by its own numeric ID,
+  // bound from Instagram's rendered viewer record and visible navigation. It
+  // never uses the profile header: that counter is rendered once per page load
+  // and stays stale until a refresh, so it would make a correct list look
+  // partial, and it disappears as soon as the tab leaves the profile.
+  async function fetchOwnRelationshipLists({ username: requestedUsername, ...options } = {}) {
+    const username = normalizeUsername(requestedUsername);
+    if (!username) throw relationshipError('invalid-username', 'Friend Watch needs your exact username.');
+    const actor = sessionActorRelationshipBinding(username);
+    if (actor.state === 'signed-out') {
+      throw relationshipError('session-expired', 'Instagram shows no signed-in account in this tab. Sign in, then check again.');
+    }
+    if (actor.state !== 'bound') {
+      throw relationshipError('owner-unbound', 'Friend Watch could not confirm your account on this page. Open Home, then check again.');
+    }
+    const result = await fetchRelationshipListsById({ ...options, username, userId: actor.userId });
+    assertSessionActorUnchanged(username, actor.userId);
+    return Object.freeze({ ...result, subjectInstagramId: actor.userId, identitySource: 'session-actor' });
   }
 
   function normalizeFollowerDiagnostics(value) {
@@ -3377,6 +3403,7 @@
     detectAuthenticatedUsername,
     enumerateSentDms,
     fetchFollowerComparison,
+    fetchOwnRelationshipLists,
     fetchRelationshipListsById,
     followerComparisonRecord,
     followerComparisonReport,

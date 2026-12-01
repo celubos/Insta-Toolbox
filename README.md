@@ -2,7 +2,7 @@
 
 ### Latest version:
 
-**Version 4.6.2** makes Mutual Checker read whole lists where Instagram allows it and say why when it cannot. 4.6.1 made the tools quicker to use. **Friend Watch** (4.6.0) notifies you when people follow or unfollow you or friends you choose, running 24/7 in your own browser. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
+**Version 4.7.0** gives **Friend Watch** its own tab and makes it work from live lists, so follows and unfollows show up without refreshing, and leads Presence with **Live Like Me**. Friend Watch notifies you when people follow or unfollow you or friends you choose, running 24/7 in your own browser. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
 
 **Tool highlights:**
 - DM unsend and Mass DM unsend (Ghost mode)
@@ -47,9 +47,9 @@ See [Installation](docs/INSTALLATION.md) for the extension, desktop apps, web ap
 ## What it does
 
 - **Mutual Checker** compares the accounts Instagram returns. Browse, search, or download the results even when a list is partial. Partial results use “Not found” labels: a missing account may still be a mutual. [Why lists can be partial](docs/MUTUAL_CHECKER_PARTIAL_RESULTS.md).
-- **Presence** can view stories, react to stories, like posts, follow people, and accept incoming requests through Instagram's visible controls. Live sessions keep going for the chosen duration with normal action spacing; scheduled breaks are optional. Pause, Stop, and a private activity log stay available.
+- **Presence** opens on **Live Like Me**: it views stories, likes stories and posts, follows people on Explore and accepts incoming requests through Instagram's visible controls for the time you choose, at a Normal, Relaxed or Slow pace, optionally staying under an hourly limit per activity. A live dashboard shows time left and a counter per activity. A Quick session runs a set number of actions instead. Pause, Stop, and a private activity log stay available.
 - **DM Unsend** removes your messages from the open conversation. **Start Ghost Mode** finds available conversations, asks for one confirmation, then cleans up ten conversations at a time. Each group of tabs finishes and closes before the next ten open. Keep the inbox tab open; Unsend clicks share the account pacing. Selected cleanups can use smaller batches.
-- **Friend Watch**, inside Mutual Checker, checks your Followers and Following and up to five friends on a schedule and notifies you about follows and unfollows to, from and between you. Unfollows are reported only after two finished checks in a row. Keep Instagram open on a computer that stays on to watch 24/7 for free. [How Friend Watch works](docs/FRIEND_WATCH.md).
+- **Friend Watch**, in its own tab, reads your live Followers and Following and up to five friends every 30 minutes (or as often as you choose) and notifies you about follows and unfollows to, from and between you. An unfollow is confirmed by a second read in the same check before it is shown. Keep Instagram open on a computer that stays on to watch 24/7 for free. [How Friend Watch works](docs/FRIEND_WATCH.md).
 - **Profile and content insights**, inside Mutual Checker, summarize loaded posts, linked hashtags and media types, with text and JSON downloads. Results describe the loaded sample, not a complete account history.
 - **Workspace** keeps local imports, comparisons, reviewed plans, ledgers, and exports in the PWA or desktop app.
 
@@ -131,9 +131,9 @@ pnpm run qa:overlay:check
 pnpm run verify:repo-hygiene
 ```
 
-The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
+The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 4.7.0 gives Friend Watch its own tab and live-list reads and leads Presence with Live Like Me. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
 
-See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [4.6.2 compatibility](docs/compatibility/4.6.2.md), and [4.6.2 acceptance](docs/acceptance/4.6.2.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
+See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [4.7.0 compatibility](docs/compatibility/4.7.0.md), and [4.7.0 acceptance](docs/acceptance/4.7.0.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
 
 ## License and credit
 

@@ -2,6 +2,16 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 4.7.0 - 2026-11-30
+
+- Friend Watch has its own tab with a new-changes badge, reads live lists by
+  your account ID instead of the stale profile header, confirms unfollows with
+  a second read in the same check, checks every 30 minutes by default, and
+  adds friends with one click from your own followers and following.
+- Presence opens on Live Like Me with a live dashboard, a pace choice and
+  optional hourly limits; a single unconfirmed result no longer ends a long
+  run.
+
 ## 4.6.2 - 2026-11-30
 
 - Mutual Checker re-reads lists Instagram reshuffles and combines the reads

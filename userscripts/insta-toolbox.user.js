@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Insta Toolbox
 // @namespace    https://github.com/slaveofsolace/Insta-Toolbox
-// @version      4.6.2
+// @version      4.7.0
 // @description  Mutual Checker, Presence, and DM Unsend on Instagram.
 // @author       @slaveofsolace
 // @homepageURL  https://github.com/slaveofsolace/Insta-Toolbox
@@ -4665,6 +4665,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
   async function fetchRelationshipListsById({
     clearTimer = clearTimeout,
     fetchImpl = globalThis.fetch?.bind(globalThis),
+    lists = ['followers', 'following'],
     maxAccounts = 5_000,
     maxDurationMs = 15 * 60_000,
     maxPasses = 6,
@@ -4744,8 +4745,13 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
             : !read.naturalEnd && read.reason === 'count-unverified' ? 'stalled' : read.reason,
         };
       };
-      const followers = await readList('followers');
-      const following = await readList('following');
+      // A confirmation re-read can ask for one list only; the other is
+      // reported as not read so it can never count as whole.
+      const wanted = new Set((Array.isArray(lists) ? lists : []).filter(type => ['followers', 'following'].includes(type)));
+      if (!wanted.size) throw relationshipError('invalid-username', 'Friend Watch needs at least one list to read.');
+      const skipped = { accounts: [], pages: 0, passes: 0, rows: null, withheld: 0, reason: 'not-read' };
+      const followers = wanted.has('followers') ? await readList('followers') : skipped;
+      const following = wanted.has('following') ? await readList('following') : skipped;
       assertRelationshipRunActive(deadline.signal, startedAt, now, boundedDuration);
       return Object.freeze({
         capturedAt: new Date(now()).toISOString(),
@@ -4768,6 +4774,26 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     } finally {
       deadline.cleanup();
     }
+  }
+
+  // Friend Watch reads the signed-in account's own lists by its own numeric ID,
+  // bound from Instagram's rendered viewer record and visible navigation. It
+  // never uses the profile header: that counter is rendered once per page load
+  // and stays stale until a refresh, so it would make a correct list look
+  // partial, and it disappears as soon as the tab leaves the profile.
+  async function fetchOwnRelationshipLists({ username: requestedUsername, ...options } = {}) {
+    const username = normalizeUsername(requestedUsername);
+    if (!username) throw relationshipError('invalid-username', 'Friend Watch needs your exact username.');
+    const actor = sessionActorRelationshipBinding(username);
+    if (actor.state === 'signed-out') {
+      throw relationshipError('session-expired', 'Instagram shows no signed-in account in this tab. Sign in, then check again.');
+    }
+    if (actor.state !== 'bound') {
+      throw relationshipError('owner-unbound', 'Friend Watch could not confirm your account on this page. Open Home, then check again.');
+    }
+    const result = await fetchRelationshipListsById({ ...options, username, userId: actor.userId });
+    assertSessionActorUnchanged(username, actor.userId);
+    return Object.freeze({ ...result, subjectInstagramId: actor.userId, identitySource: 'session-actor' });
   }
 
   function normalizeFollowerDiagnostics(value) {
@@ -6891,6 +6917,7 @@ ${selector('dark')} { --insta-toolbox-bg:#101114; --insta-toolbox-bg-raised:#1e2
     detectAuthenticatedUsername,
     enumerateSentDms,
     fetchFollowerComparison,
+    fetchOwnRelationshipLists,
     fetchRelationshipListsById,
     followerComparisonRecord,
     followerComparisonReport,
@@ -11127,6 +11154,22 @@ const PRESENCE_ACTION_LABELS = Object.freeze({
   acceptRequests: 'Accept incoming requests',
 });
 
+// Live Like Me pacing between actions. Normal keeps the original spacing.
+const PRESENCE_PACES = Object.freeze({
+  normal: Object.freeze({ label: 'Normal', minDelayMs: null, maxDelayMs: null }),
+  relaxed: Object.freeze({ label: 'Relaxed', minDelayMs: 6_000, maxDelayMs: 15_000 }),
+  slow: Object.freeze({ label: 'Slow', minDelayMs: 15_000, maxDelayMs: 45_000 }),
+});
+// With "Stay under hourly limits" on, Live Like Me keeps each activity under
+// an hourly pace so a long run does not trip Instagram action limits. A capped
+// activity waits; the others go on.
+const LIVE_HOURLY_CAPS = Object.freeze({
+  viewStories: 400, reactStories: 120, likePosts: 120, followPeople: 20, acceptRequests: 40,
+});
+// A live run skips a target whose result could not be confirmed and goes on;
+// this many unconfirmed results in a row still stop it for a look.
+const LIVE_UNCERTAIN_LIMIT = 3;
+const LIVE_UNCERTAIN_COOLDOWN_MS = 2 * 60_000;
 const SESSION_REVIEW_TTL_MS = 15 * 60_000;
 const LIVE_REVIEW_TTL_MS = 12 * 60 * 60_000;
 const MAX_ACTIONS = 50;
@@ -11162,6 +11205,7 @@ function normalizePresenceSessionOptions(value = {}) {
   const actions = Object.fromEntries(ACTION_ORDER.map((action) => [action, source.actions?.[action] === true]));
   if (actions.reactStories) actions.viewStories = true;
   const mode = source.mode === 'live' ? 'live' : 'session';
+  const pace = Object.hasOwn(PRESENCE_PACES, source.pace) ? source.pace : 'normal';
   return Object.freeze({
     actions: Object.freeze(actions),
     mode,
@@ -11175,6 +11219,8 @@ function normalizePresenceSessionOptions(value = {}) {
       { min: 1, max: 20, fallback: 5 }),
     quietMinutes: boundedInteger(source.quietMinutes,
       { min: 1, max: 120, fallback: 10 }),
+    pace,
+    hourlyLimits: source.hourlyLimits === true,
   });
 }
 
@@ -11212,6 +11258,7 @@ function createPresenceSession({
     results: Object.freeze([]), canPause: false,
     canResume: false, canStop: false,
     startedAt: null, expiresAt: null, nextActionAt: null, waitingReason: null,
+    counts: Object.freeze({}), pace: 'normal',
   });
 
   const publish = (patch = {}) => {
@@ -11303,6 +11350,21 @@ function createPresenceSession({
       let resultSequence = 0;
       let cursor = 0;
       let verifiedInBurst = 0;
+      let uncertainInRow = 0;
+      const live = review.options.mode === 'live';
+      const counts = Object.fromEntries(review.enabledActions.map(action => [action, 0]));
+      const recent = new Map(review.enabledActions.map(action => [action, []]));
+      const paceDelays = PRESENCE_PACES[review.options.pace] || PRESENCE_PACES.normal;
+      const delayRange = [paceDelays.minDelayMs ?? minDelayMs, paceDelays.maxDelayMs ?? maxDelayMs];
+      // Hourly caps apply to Live Like Me only; a capped activity waits until
+      // its oldest action in the last hour ages out.
+      const cappedUntil = (action) => {
+        if (!live || review.options.hourlyLimits !== true) return 0;
+        const cap = LIVE_HOURLY_CAPS[action];
+        const times = (recent.get(action) || []).filter(at => at > now() - 60 * 60_000);
+        recent.set(action, times);
+        return cap && times.length >= cap ? times[0] + 60 * 60_000 : 0;
+      };
       // Stay on a surface for a short visit instead of bouncing between feed,
       // stories and notifications after every click. Story reactions follow
       // the story they belong to before advancing to the next story.
@@ -11329,6 +11391,7 @@ function createPresenceSession({
         mode: review.options.mode, runId, enabledActions: review.enabledActions,
         results, canPause: true, canResume: false, canStop: true,
         startedAt: now(), expiresAt: review.expiresAt,
+        counts: Object.freeze({ ...counts }), pace: review.options.pace,
       });
       try {
         while (!signal.aborted && !reachedLimit() && now() < review.expiresAt) {
@@ -11337,13 +11400,18 @@ function createPresenceSession({
           context(review.accountId);
           const action = itinerary[cursor % itinerary.length];
           cursor += 1;
+          for (const value of review.enabledActions) {
+            const until = cappedUntil(value);
+            if (until > (unavailableUntil.get(value) || 0)) unavailableUntil.set(value, until);
+          }
           if ((unavailableUntil.get(action) || 0) > now()) {
             // An empty activity must not make every other activity wait for
             // another identical navigation/readiness timeout in this burst.
             if (review.enabledActions.every(value => (unavailableUntil.get(value) || 0) > now())) {
-              if (review.options.mode !== 'live') break;
+              if (!live) break;
               const next = Math.min(...review.enabledActions.map(value => unavailableUntil.get(value)));
-              publish({ status: 'waiting', current: null, waitingReason: 'no-activities',
+              const capped = review.enabledActions.every(value => cappedUntil(value) > now());
+              publish({ status: 'waiting', current: null, waitingReason: capped ? 'hourly-limit' : 'no-activities',
                 nextActionAt: Math.min(next, review.expiresAt) });
               await waitWithinReview(next - now());
             }
@@ -11403,12 +11471,25 @@ function createPresenceSession({
               status: 'completed', reason: text(outcome.reason), at: now(),
               eventId: `${runId}:${++resultSequence}` });
             verifiedInBurst += 1;
-            publish({ completed: state.completed + 1, current: null, results });
+            uncertainInRow = 0;
+            counts[action] = (counts[action] || 0) + 1;
+            recent.get(action)?.push(now());
+            publish({ completed: state.completed + 1, current: null, results, counts: Object.freeze({ ...counts }) });
           } else if (outcome?.skipped === true && outcome?.uncertain !== true) {
             results.unshift({ action, id: candidate.id, label: text(candidate.label),
               status: 'skipped', reason: text(outcome.reason) || 'No longer available', at: now(),
               eventId: `${runId}:${++resultSequence}` });
             publish({ skipped: state.skipped + 1, current: null, results });
+          } else if (live && uncertainInRow + 1 < LIVE_UNCERTAIN_LIMIT) {
+            // Live Like Me runs for hours: one unconfirmed result skips that
+            // target and rests the activity briefly instead of ending the run.
+            // Restrictions still stop it through the context check above.
+            uncertainInRow += 1;
+            unavailableUntil.set(action, now() + LIVE_UNCERTAIN_COOLDOWN_MS);
+            results.unshift({ action, id: candidate.id, label: text(candidate.label),
+              status: 'uncertain', reason: text(outcome?.reason) || 'Not confirmed; skipped',
+              at: now(), eventId: `${runId}:${++resultSequence}` });
+            publish({ uncertain: state.uncertain + 1, current: null, results });
           } else {
             results.unshift({ action, id: candidate.id, label: text(candidate.label),
               status: 'uncertain', reason: text(outcome?.reason) || 'Check Instagram before continuing',
@@ -11430,7 +11511,7 @@ function createPresenceSession({
             if (!signal.aborted) publish({ status: 'running' });
             continue;
           }
-          const delay = Math.round(minDelayMs + random() * (maxDelayMs - minDelayMs));
+          const delay = Math.round(delayRange[0] + random() * (delayRange[1] - delayRange[0]));
           publish({ status: 'waiting', current: null, waitingReason: 'spacing',
             nextActionAt: Math.min(now() + delay, review.expiresAt) });
           await waitWithinReview(delay);
@@ -11493,7 +11574,7 @@ function createPresenceSession({
   });
 }
 
-return Object.freeze({ PRESENCE_ACTION_LABELS, normalizePresenceSessionOptions, createPresenceSession });
+return Object.freeze({ PRESENCE_ACTION_LABELS, PRESENCE_PACES, LIVE_HOURLY_CAPS, normalizePresenceSessionOptions, createPresenceSession });
 })();
 localModules["extension/presence-activity-log.js"] = (() => {
 
@@ -12028,7 +12109,7 @@ function createPresenceHistoryJournal({
 return Object.freeze({ createPresenceHistoryJournal });
 })();
 localModules["extension/presence-session-panel.js"] = (() => {
-const { PRESENCE_ACTION_LABELS, normalizePresenceSessionOptions } = localModules["extension/presence-session.js"];
+const { PRESENCE_ACTION_LABELS, PRESENCE_PACES, normalizePresenceSessionOptions } = localModules["extension/presence-session.js"];
 const { createPresenceActivityLog } = localModules["extension/presence-activity-log.js"];
 
 
@@ -12040,7 +12121,23 @@ const ACTIONS = Object.freeze([
   ['acceptRequests', 'Accept incoming requests'],
 ]);
 
+// What each activity's counter says on the Live Like Me dashboard.
+const COUNTER_LABELS = Object.freeze({
+  viewStories: 'Stories viewed',
+  reactStories: 'Stories liked',
+  likePosts: 'Posts liked',
+  followPeople: 'Follows',
+  acceptRequests: 'Requests accepted',
+});
+const PACE_HINTS = Object.freeze({ normal: '2–5 s apart', relaxed: '6–15 s apart', slow: '15–45 s apart' });
+
 const clean = (value) => String(value ?? '').trim();
+const remaining = (ms) => {
+  const minutes = Math.max(0, Math.ceil(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+};
 const durationLabelFor = minutes => minutes % 60 === 0
   ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`;
 
@@ -12104,15 +12201,61 @@ function mountPresenceSessionPanel({
     .presence-session .presence-log>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:700;-webkit-text-fill-color:currentColor}
     .presence-session .presence-log-body{display:grid;gap:12px;padding-top:8px}
     .presence-session .presence-log-empty{font-size:12px;color:var(--insta-toolbox-muted,var(--insta-toolbox-text))}
+    .presence-session .presence-hero{display:grid;gap:4px}
+    .presence-session .presence-hero p{color:var(--insta-toolbox-text-muted,#687068);font-size:12px;line-height:1.45}
+    .presence-session .presence-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--insta-toolbox-line);border-radius:12px;background:var(--insta-toolbox-bg-sunken)}
+    .presence-session .presence-modes button{min-height:44px;border:0;border-radius:9px;background:transparent;color:var(--insta-toolbox-text-muted,#687068);font:inherit;font-size:13px;font-weight:750}
+    .presence-session .presence-modes button[aria-checked="true"]{background:var(--insta-toolbox-bg-raised,#fff);color:var(--insta-toolbox-text);box-shadow:0 1px 3px color-mix(in srgb,var(--insta-toolbox-text) 22%,transparent)}
+    .presence-session .presence-modes button:disabled{opacity:.55}
+    .presence-session .presence-option:has(input:checked){border-color:var(--insta-toolbox-accent);background:color-mix(in srgb,var(--insta-toolbox-accent) 12%,var(--insta-toolbox-bg-sunken))}
+    .presence-session .presence-section-label{font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--insta-toolbox-text-muted,#687068)}
+    .presence-session .presence-dashboard{display:grid;gap:10px;padding:12px;border:1px solid var(--insta-toolbox-line);border-radius:12px;background:var(--insta-toolbox-bg-sunken)}
+    .presence-session .presence-clock{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--insta-toolbox-text-muted,#687068)}
+    .presence-session .presence-clock strong{color:var(--insta-toolbox-text);font-size:13px}
+    .presence-session .presence-bar{height:6px;border-radius:999px;background:color-mix(in srgb,var(--insta-toolbox-text) 12%,transparent);overflow:hidden}
+    .presence-session .presence-bar span{display:block;height:100%;width:0;border-radius:inherit;background:var(--insta-toolbox-accent);transition:width .6s ease}
+    .presence-session .presence-counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px}
+    .presence-session .presence-counter{display:grid;gap:2px;padding:8px;border-radius:9px;background:var(--insta-toolbox-bg-raised,#fff)}
+    .presence-session .presence-counter strong{font-size:20px;line-height:1.1}
+    .presence-session .presence-counter span{font-size:11px;color:var(--insta-toolbox-text-muted,#687068)}
     .presence-session [hidden]{display:none!important}
     .presence-session :focus-visible{outline:2px solid var(--insta-toolbox-accent,Highlight);outline-offset:2px}
     @container (max-width:340px){.presence-session .presence-options,.presence-session .presence-run-grid,.presence-session .presence-live-options{grid-template-columns:1fr}.presence-session .presence-option:last-child:nth-child(odd){grid-column:auto}}
     @media(max-width:600px){.presence-session .presence-options,.presence-session .presence-run-grid,.presence-session .presence-live-options{grid-template-columns:1fr}.presence-session .presence-option:last-child:nth-child(odd){grid-column:auto}}
     @media(forced-colors:active){.presence-session .presence-option,.presence-session .presence-limit input,.presence-session .presence-limit select,.presence-session .presence-status{border:1px solid CanvasText}.presence-session .presence-log>summary{color:LinkText;-webkit-text-fill-color:LinkText}.presence-session :focus-visible{outline-color:Highlight}}
   `);
-  const heading = create('h2', 'Browse and interact');
+  const hero = create('header', null, 'presence-hero');
+  const heading = create('h2', 'Live Like Me');
   heading.id = 'insta-toolbox-presence-title';
-  const intro = create('p', 'Choose the activities for this session.', 'lead');
+  const intro = create('p', 'Your chosen activities, at a natural pace, for as long as you choose.', 'lead');
+  hero.append(heading, intro);
+  // Run style: Live Like Me first; a quick fixed-size session second. The
+  // select stays the single source of truth for the choice.
+  const modeSwitch = create('div', null, 'presence-modes');
+  modeSwitch.setAttribute('role', 'radiogroup');
+  modeSwitch.setAttribute('aria-label', 'Run style');
+  const modeButtons = new Map();
+  for (const [value, label] of [['live', 'Live Like Me'], ['session', 'Quick session']]) {
+    const choice = create('button', label);
+    choice.type = 'button';
+    choice.setAttribute('role', 'radio');
+    choice.setAttribute('data-presence-mode-choice', value);
+    modeButtons.set(value, choice);
+    modeSwitch.append(choice);
+  }
+  const modeLabel = create('label', 'Run style', 'presence-limit');
+  const mode = create('select');
+  mode.setAttribute('data-presence-mode', '');
+  const liveOption = create('option', 'Live Like Me');
+  liveOption.value = 'live';
+  const sessionOption = create('option', 'Quick session');
+  sessionOption.value = 'session';
+  mode.append(liveOption, sessionOption);
+  modeLabel.append(mode);
+  modeLabel.hidden = true;
+  const modeHelp = create('p', '', 'lead');
+  modeHelp.setAttribute('data-presence-mode-help', '');
+  const activitiesLabel = create('p', 'What to do', 'presence-section-label');
   const options = create('div', null, 'presence-options');
   const controls = new Map();
   for (const [key, label] of ACTIONS) {
@@ -12125,17 +12268,6 @@ function mountPresenceSessionPanel({
     options.append(wrapper);
   }
   const runGrid = create('div', null, 'presence-run-grid');
-  const modeLabel = create('label', 'Run style', 'presence-limit');
-  const mode = create('select');
-  mode.setAttribute('data-presence-mode', '');
-  const sessionOption = create('option', 'One session');
-  sessionOption.value = 'session';
-  const liveOption = create('option', 'Live like me');
-  liveOption.value = 'live';
-  mode.append(sessionOption, liveOption);
-  modeLabel.append(mode);
-  const modeHelp = create('p', '', 'lead');
-  modeHelp.setAttribute('data-presence-mode-help', '');
   const limitLabel = create('label', 'Actions this session', 'presence-limit');
   const limit = create('input');
   limit.type = 'number';
@@ -12146,12 +12278,24 @@ function mountPresenceSessionPanel({
   limit.setAttribute('data-presence-limit', '');
   limitLabel.append(limit);
   const liveOptions = create('div', null, 'presence-live-options');
-  const durationLabel = create('label', 'Keep running', 'presence-limit');
+  const durationLabel = create('label', 'Run for', 'presence-limit');
   const duration = create('select');
   for (const value of [30, 60, 120, 240, 480, 720]) {
     const option = create('option', durationLabelFor(value)); option.value = String(value); duration.append(option);
   }
   durationLabel.append(duration);
+  const paceLabel = create('label', 'Pace', 'presence-limit');
+  const pace = create('select');
+  pace.setAttribute('data-presence-pace', '');
+  for (const [value, entry] of Object.entries(PRESENCE_PACES)) {
+    const option = create('option', `${entry.label} (${PACE_HINTS[value]})`); option.value = value; pace.append(option);
+  }
+  paceLabel.append(pace);
+  const hourlyLabel = create('label', null, 'presence-option');
+  const hourly = create('input');
+  hourly.type = 'checkbox';
+  hourly.setAttribute('data-presence-hourly', '');
+  hourlyLabel.append(hourly, document.createTextNode('Stay under hourly limits'));
   const breaksLabel = create('label', null, 'presence-option');
   const breaks = create('input');
   breaks.type = 'checkbox';
@@ -12169,10 +12313,10 @@ function mountPresenceSessionPanel({
     const option = create('option', `${value} minutes`); option.value = String(value); quiet.append(option);
   }
   quietLabel.append(quiet);
-  liveOptions.append(durationLabel, breaksLabel, burstLabel, quietLabel);
+  liveOptions.append(durationLabel, paceLabel, hourlyLabel, breaksLabel, burstLabel, quietLabel);
   runGrid.append(modeLabel, limitLabel, liveOptions);
   const actions = create('div', null, 'presence-controls');
-  const start = create('button', 'Start', 'button primary big');
+  const start = create('button', 'Start Live Like Me', 'button primary big');
   start.type = 'button';
   start.setAttribute('data-presence-start', '');
   const pause = create('button', 'Pause', 'button quiet');
@@ -12190,6 +12334,23 @@ function mountPresenceSessionPanel({
   const statusTitle = create('strong', 'Ready');
   const statusDetail = create('span', 'Nothing happens until you confirm.');
   statusBox.append(statusTitle, statusDetail);
+  // Live dashboard: time left and what each activity has done so far.
+  const dashboard = create('div', null, 'presence-dashboard');
+  dashboard.setAttribute('data-presence-dashboard', '');
+  const clockRow = create('div', null, 'presence-clock');
+  const clockLeft = create('strong', '');
+  const clockNext = create('span', '');
+  clockRow.append(clockLeft, clockNext);
+  const bar = create('div', null, 'presence-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', 'Time used');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  const barFill = create('span');
+  bar.append(barFill);
+  const counters = create('div', null, 'presence-counters');
+  dashboard.append(clockRow, bar, counters);
+  dashboard.hidden = true;
   const results = create('ul', null, 'presence-results');
   results.setAttribute('aria-label', 'Presence results');
   const logDetails = create('details', null, 'presence-log');
@@ -12207,7 +12368,7 @@ function mountPresenceSessionPanel({
   logControls.append(openLog, exportLog, clearLog);
   logBody.append(logStatus, logHint, logEmpty, logRecent, logControls);
   logDetails.append(logSummary, logBody);
-  root.append(style, heading, intro, options, runGrid, modeHelp, statusBox, actions, results, logDetails);
+  root.append(style, hero, modeSwitch, modeHelp, activitiesLabel, options, runGrid, actions, statusBox, dashboard, results, logDetails);
   container.replaceChildren(root);
 
   let disposed = false;
@@ -12307,6 +12468,8 @@ function mountPresenceSessionPanel({
       scheduledBreaks: breaks.checked,
       liveBurstActions: Number(burst.value),
       quietMinutes: Number(quiet.value),
+      pace: pace.value,
+      hourlyLimits: hourly.checked,
     });
   }
   function signature(options) {
@@ -12321,6 +12484,8 @@ function mountPresenceSessionPanel({
     breaks.checked = options.scheduledBreaks;
     burst.value = String(options.liveBurstActions);
     quiet.value = String(options.quietMinutes);
+    pace.value = options.pace;
+    hourly.checked = options.hourlyLimits;
     const sessionActions = Number(limit.value);
     if (Number.isInteger(sessionActions) && sessionActions >= 1 && sessionActions <= 50) {
       lastSessionActions = sessionActions;
@@ -12330,7 +12495,7 @@ function mountPresenceSessionPanel({
   }
   function load() {
     const source = readPreferences() || {
-      actions: { viewStories: true, likePosts: true }, maxActions: 10,
+      actions: { viewStories: true, likePosts: true }, mode: 'live', hourlyLimits: true,
     };
     const saved = normalizePresenceSessionOptions(source);
     for (const [key, input] of controls) input.checked = saved.actions[key];
@@ -12349,6 +12514,9 @@ function mountPresenceSessionPanel({
     breaks.checked = saved.scheduledBreaks;
     restoreChoice(burst, saved.liveBurstActions, `${saved.liveBurstActions} actions`);
     restoreChoice(quiet, saved.quietMinutes, `${saved.quietMinutes} minutes`);
+    pace.value = saved.pace;
+    // Recommended: settings saved before 4.7.0 have no choice yet, so it starts on.
+    hourly.checked = source.hourlyLimits !== false;
   }
   function describe(snapshot) {
     const count = Number(snapshot.completed || 0);
@@ -12364,6 +12532,10 @@ function mountPresenceSessionPanel({
       return ['Waiting for eligible activity', `${progress} Nothing eligible is loaded. Checking again${snapshot.nextActionAt
         ? ` at ${new Date(snapshot.nextActionAt).toLocaleTimeString()}` : ' shortly'}.${ends}`];
     }
+    if (snapshot.status === 'waiting' && snapshot.waitingReason === 'hourly-limit') {
+      return ['Pacing for hourly limits', `${progress} Every selected activity reached its hourly pace. Continuing${snapshot.nextActionAt
+        ? ` at ${time(snapshot.nextActionAt)}` : ' shortly'}.${ends}`];
+    }
     if (snapshot.status === 'waiting') return ['Presence is running', `${progress} Next action coming up.${ends}`];
     if (snapshot.status === 'quiet') return ['Scheduled break', `${progress} Continuing${snapshot.nextActionAt
       ? ` at ${time(snapshot.nextActionAt)}` : ' after this break'} in this loaded tab.${ends}`];
@@ -12378,6 +12550,33 @@ function mountPresenceSessionPanel({
     if (snapshot.status === 'expired') return ['Time limit reached', `${progress} Start again to continue.`];
     return ['Needs attention', clean(snapshot.reason) || 'Check Instagram before starting again.'];
   }
+  let ticker = null;
+  function renderDashboard(snapshot, active) {
+    const started = Number(snapshot.startedAt) || 0;
+    const ends = Number(snapshot.expiresAt) || 0;
+    dashboard.hidden = snapshot.status === 'idle' || !started;
+    if (dashboard.hidden) { if (ticker) { clearInterval(ticker); ticker = null; } return; }
+    const at = now();
+    const live = snapshot.mode === 'live';
+    clockLeft.textContent = active && ends ? `${remaining(ends - at)} left` : `Ran ${remaining(Math.min(at, ends || at) - started)}`;
+    const wait = snapshot.nextActionAt && ['waiting', 'quiet'].includes(snapshot.status)
+      ? Math.max(0, Math.ceil((snapshot.nextActionAt - at) / 1000)) : null;
+    clockNext.textContent = wait === null ? (live ? `${PRESENCE_PACES[snapshot.pace]?.label || 'Normal'} pace` : '')
+      : wait >= 60 ? `Next in ${remaining(wait * 1000)}` : `Next in ${wait} s`;
+    const share = ends > started ? Math.min(100, Math.max(0, Math.round(((at - started) / (ends - started)) * 100))) : 0;
+    barFill.style && (barFill.style.width = `${share}%`);
+    bar.setAttribute('aria-valuenow', String(share));
+    const enabled = Array.isArray(snapshot.enabledActions) ? snapshot.enabledActions : [];
+    counters.replaceChildren(...enabled.map((key) => {
+      const tile = create('div', null, 'presence-counter');
+      tile.append(create('strong', String(Number(snapshot.counts?.[key] || 0))), create('span', COUNTER_LABELS[key] || PRESENCE_ACTION_LABELS[key] || key));
+      return tile;
+    }));
+    if (active && !ticker && typeof setInterval === 'function') {
+      ticker = setInterval(() => { if (!disposed) renderDashboard(session.snapshot(), true); }, 1_000);
+      ticker.unref?.();
+    } else if (!active && ticker) { clearInterval(ticker); ticker = null; }
+  }
   function render(snapshot = session.snapshot()) {
     if (disposed) return;
     refreshLog();
@@ -12389,10 +12588,14 @@ function mountPresenceSessionPanel({
     runGrid.hidden = active;
     modeHelp.hidden = active;
     modeHelp.textContent = mode.value === 'live'
-      ? 'Live like me repeats only your selected activities until the time limit. It does not learn your tastes. Keep this Instagram tab open.'
-      : 'One session stops at your action limit or when no eligible activity is found. Only verified actions count toward the limit.';
+      ? 'Live Like Me repeats only your selected activities until the time is up. It does not learn your tastes. Keep this Instagram tab open.'
+      : 'A quick session stops at your action limit or when no eligible activity is found. Only verified actions count toward the limit.';
+    modeSwitch.hidden = active;
+    for (const [value, choice] of modeButtons) choice.setAttribute('aria-checked', String(mode.value === value));
+    activitiesLabel.hidden = active;
     limitLabel.hidden = mode.value === 'live';
     liveOptions.hidden = mode.value !== 'live';
+    renderDashboard(snapshot, active);
     burstLabel.hidden = !breaks.checked;
     quietLabel.hidden = !breaks.checked;
     statusBox.hidden = snapshot.status === 'idle';
@@ -12400,7 +12603,7 @@ function mountPresenceSessionPanel({
     if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
     start.hidden = snapshot.status !== 'idle' && !['completed', 'stopped', 'expired', 'needs-attention'].includes(snapshot.status);
     start.disabled = confirming || busy();
-    start.textContent = historyStart ? 'Loading history…' : 'Start';
+    start.textContent = historyStart ? 'Loading history…' : mode.value === 'live' ? 'Start Live Like Me' : 'Start quick session';
     pause.hidden = snapshot.canPause !== true;
     pause.disabled = snapshot.canPause !== true;
     resume.hidden = snapshot.canResume !== true;
@@ -12411,6 +12614,9 @@ function mountPresenceSessionPanel({
     for (const input of controls.values()) input.disabled = locked;
     limit.disabled = locked;
     mode.disabled = locked;
+    for (const choice of modeButtons.values()) choice.disabled = locked;
+    pace.disabled = locked;
+    hourly.disabled = locked;
     duration.disabled = locked;
     breaks.disabled = locked;
     burst.disabled = locked;
@@ -12625,17 +12831,21 @@ function mountPresenceSessionPanel({
       message: options.mode === 'live'
         ? `Run Presence for up to ${durationLabelFor(options.liveDurationMinutes)} in this loaded tab.`
         : `Allow up to ${options.maxActions} action${options.maxActions === 1 ? '' : 's'} in this tab.`,
-      detail: 'Presence stops on Instagram restrictions, an account change, an uncertain result, or when you press Stop.',
+      detail: options.mode === 'live'
+        ? 'Live Like Me stops on Instagram restrictions, an account change, three unconfirmed results in a row, or when you press Stop. A single unconfirmed result is skipped.'
+        : 'Presence stops on Instagram restrictions, an account change, an uncertain result, or when you press Stop.',
       confirmLabel: 'Start Presence',
       facts: [
         { label: 'Account', value: `@${account.accountId}` },
         { label: 'Actions', value: enabled.map(([, label]) => label).join(', ') },
-        { label: 'Run style', value: options.mode === 'live' ? 'Live like me' : 'One session' },
+        { label: 'Run style', value: options.mode === 'live' ? 'Live Like Me' : 'Quick session' },
         ...(options.mode === 'session' ? [{ label: 'Maximum', value: String(options.maxActions) }] : []),
         ...(options.mode === 'live' ? [
           { label: 'Rhythm', value: options.scheduledBreaks
             ? `${options.liveBurstActions} actions, then ${options.quietMinutes} minutes quiet`
-            : 'Continuous, with normal spacing between actions' },
+            : options.pace === 'normal' ? 'Continuous, with normal spacing between actions'
+              : `Continuous, ${PRESENCE_PACES[options.pace].label.toLowerCase()} pace (${PACE_HINTS[options.pace]})` },
+          { label: 'Hourly limits', value: options.hourlyLimits ? 'On: stays under a safe pace per activity' : 'Off' },
         ] : []),
       ],
       binding: { action: 'presence', accountId: account.accountId, expiresAt,
@@ -12669,7 +12879,7 @@ function mountPresenceSessionPanel({
     currentRunLog = runLog;
     runLogs.set(runLog.accountId, runLog);
     appendLog({ eventId: `${review.reviewedDigest}:started`, at: now(), kind: 'session',
-      outcome: 'started', detail: options.mode === 'live' ? 'Live like me started' : 'Presence started' }, runLog.binding);
+      outcome: 'started', detail: options.mode === 'live' ? 'Live Like Me started' : 'Presence started' }, runLog.binding);
     render(session.snapshot());
     let outcome;
     try {
@@ -12708,7 +12918,14 @@ function mountPresenceSessionPanel({
   };
   for (const input of controls.values()) listen(input, 'change', saveChanges);
   listen(limit, 'change', saveChanges);
-  for (const input of [mode, duration, breaks, burst, quiet]) listen(input, 'change', saveChanges);
+  for (const input of [mode, duration, breaks, burst, quiet, pace, hourly]) listen(input, 'change', saveChanges);
+  for (const [value, choice] of modeButtons) {
+    listen(choice, 'click', () => {
+      if (choice.disabled || mode.value === value) return;
+      mode.value = value;
+      saveChanges();
+    });
+  }
   listen(openLog, 'click', () => {
     const binding = refreshLog();
     if (!binding) return;
@@ -12738,6 +12955,7 @@ function mountPresenceSessionPanel({
       if (disposed) return;
       session.stop();
       disposed = true;
+      if (ticker) { clearInterval(ticker); ticker = null; }
       confirming = false;
       historyStart = null;
       unsubscribeLog?.();
@@ -13828,12 +14046,19 @@ localModules["extension/friend-watch.js"] = (() => {
 // numeric IDs that Instagram returned in the account's own authenticated list
 // rows; usernames are never resolved through retired lookup routes.
 //
+// Every read goes to Instagram's list route. Nothing is taken from the page:
+// the profile header counters Instagram renders are fixed at page load and
+// stay stale until a refresh, so they are never used here.
+//
 // Honesty rules:
 // - A list contributes changes only when both the previous and the current
-//   read ended naturally (no limit flag, no missing cursor, no stall, no cap).
-// - A follow is reported as soon as it appears between two natural reads.
+//   read are provably whole (Instagram ended the list and every served row is
+//   accounted for).
+// - A follow is reported as soon as it appears between two whole reads.
 // - An unfollow is reported only after the account is missing from two
-//   consecutive natural reads, so a single omitted row never becomes a claim.
+//   consecutive whole reads. When a check sees someone missing, it re-reads
+//   that one list a few seconds later in the same check, so a real unfollow
+//   is reported right away and a single omitted row never becomes a claim.
 // - Partial reads keep the previous baseline and pending state untouched.
 
 // Schema 2: stored lists must be proven whole (unreleased schema-1 candidates
@@ -13841,21 +14066,28 @@ localModules["extension/friend-watch.js"] = (() => {
 const FRIEND_WATCH_SCHEMA = 2;
 const MAX_WATCHED_FRIENDS = 5;
 const MAX_WATCHED_LIST = 5_000;
-const INTERVAL_CHOICES_HOURS = Object.freeze([2, 4, 6, 12, 24]);
-const DEFAULT_INTERVAL_HOURS = 6;
+const INTERVAL_CHOICES_MINUTES = Object.freeze([15, 30, 60, 120, 360, 720]);
+const DEFAULT_INTERVAL_MINUTES = 30;
 const MAX_EVENTS = 500;
 const MAX_PENDING = 5_000;
+const MAX_DIRECTORY = 10_000;
 // Proven whole: profile totals matched, or union passes covered every served row.
 const PROVEN_REASONS = new Set(['pagination-complete', 'union-complete']);
-const HOUR = 60 * 60_000;
-const MIN_RATE_LIMIT_WAIT = 15 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const MIN_RATE_LIMIT_WAIT = 15 * MINUTE;
 const DEFAULT_RATE_LIMIT_WAIT = HOUR;
 const MAX_RATE_LIMIT_WAIT = 24 * HOUR;
-const BUSY_RETRY_MS = 10 * 60_000;
-const TICK_MS = 60_000;
+const BUSY_RETRY_MS = 5 * MINUTE;
+const TICK_MS = MINUTE;
+// A friend with very large lists costs hundreds of requests per read, so
+// automatic checks read them at most every three hours. Check now always reads.
+const LARGE_LIST_ROWS = 1_500;
+const LARGE_LIST_GAP_MS = 3 * HOUR;
 
 const ID = /^[1-9]\d{0,29}$/;
 const NAME = /^[a-z0-9._]{1,30}$/;
+const LIST_KEY = /^[1-9]\d{0,29}:(followers|following)$/;
 const id = value => {
   const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value)
     : typeof value === 'string' ? value.trim() : '';
@@ -13869,8 +14101,8 @@ const time = value => (Number.isSafeInteger(value) && value > 0 ? value : null);
 const listKey = (subjectId, list) => `${subjectId}:${list}`;
 const edgeKey = (fromId, toId) => `${fromId}>${toId}`;
 
-function intervalMs(hours) {
-  return (INTERVAL_CHOICES_HOURS.includes(hours) ? hours : DEFAULT_INTERVAL_HOURS) * HOUR;
+function intervalMs(minutes) {
+  return (INTERVAL_CHOICES_MINUTES.includes(minutes) ? minutes : DEFAULT_INTERVAL_MINUTES) * MINUTE;
 }
 
 function emptyWatchState(accountKey) {
@@ -13878,12 +14110,14 @@ function emptyWatchState(accountKey) {
     schemaVersion: FRIEND_WATCH_SCHEMA,
     accountKey,
     enabled: false,
-    intervalHours: DEFAULT_INTERVAL_HOURS,
+    intervalMinutes: DEFAULT_INTERVAL_MINUTES,
     notify: false,
     owner: null,
     watch: [],
     lists: {},
     pending: {},
+    stats: {},
+    directory: {},
     events: [],
     lastRunAt: null,
     nextRunAt: null,
@@ -13909,12 +14143,38 @@ function normalizeEvent(value) {
   const to = { id: id(value?.to?.id), username: name(value?.to?.username) };
   const at = time(value?.at);
   if (!kind || !from.id || !at || (kind !== 'rename' && !to.id)) return null;
+  const note = typeof value.note === 'string' ? value.note.trim().slice(0, 80) : '';
   return {
     id: String(value.id || `${at}-${from.id}-${to.id}`).slice(0, 80),
     at, kind, from, to: kind === 'rename' ? { id: '', username: to.username } : to,
     scope: ['you', 'between', 'watched'].includes(value.scope) ? value.scope : 'watched',
     seen: value.seen === true,
+    ...(note ? { note } : {}),
   };
+}
+
+function normalizeStats(value) {
+  const stats = {};
+  for (const [key, entry] of Object.entries(value && typeof value === 'object' ? value : {})) {
+    if (!LIST_KEY.test(key) || !entry || typeof entry !== 'object') continue;
+    const count = Number.isSafeInteger(entry.count) && entry.count >= 0 && entry.count <= 1_000_000 ? entry.count : null;
+    if (count === null) continue;
+    stats[key] = { count, whole: entry.whole === true, at: time(entry.at), reason: String(entry.reason || '').slice(0, 40) };
+  }
+  return stats;
+}
+
+function normalizeDirectory(value) {
+  const directory = {};
+  let size = 0;
+  for (const [key, entry] of Object.entries(value && typeof value === 'object' ? value : {})) {
+    if (size >= MAX_DIRECTORY) break;
+    const username = name(entry?.username);
+    if (!id(key) || !username) continue;
+    directory[key] = { username, follower: entry.follower === true, following: entry.following === true };
+    size += 1;
+  }
+  return directory;
 }
 
 function normalizeWatchState(value, accountKey) {
@@ -13933,7 +14193,7 @@ function normalizeWatchState(value, accountKey) {
   }
   const lists = {};
   for (const [key, list] of Object.entries(value.lists || {})) {
-    if (!/^[1-9]\d{0,29}:(followers|following)$/.test(key)) continue;
+    if (!LIST_KEY.test(key)) continue;
     const normalized = normalizeList(list);
     if (normalized) lists[key] = normalized;
   }
@@ -13946,9 +14206,13 @@ function normalizeWatchState(value, accountKey) {
   return {
     ...base,
     enabled: value.enabled === true,
-    intervalHours: INTERVAL_CHOICES_HOURS.includes(value.intervalHours) ? value.intervalHours : DEFAULT_INTERVAL_HOURS,
+    // Releases up to 4.6.2 stored hour choices (two to 24 hours); those slow
+    // defaults made changes appear hours late, so they move to the new default.
+    intervalMinutes: INTERVAL_CHOICES_MINUTES.includes(value.intervalMinutes) ? value.intervalMinutes : DEFAULT_INTERVAL_MINUTES,
     notify: value.notify === true,
     owner, watch, lists, pending,
+    stats: normalizeStats(value.stats),
+    directory: normalizeDirectory(value.directory),
     events: (Array.isArray(value.events) ? value.events : []).map(normalizeEvent).filter(Boolean).slice(-MAX_EVENTS),
     lastRunAt: time(value.lastRunAt),
     nextRunAt: time(value.nextRunAt),
@@ -13991,6 +14255,7 @@ function observationFromList({ subject, list, accounts, reason, rows, naturalEnd
       && (PROVEN_REASONS.has(reason)
         || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
     reason: String(reason || ''),
+    withheld: Number(withheld) > 0,
   };
 }
 
@@ -14087,6 +14352,38 @@ function applyObservations(state, observations, { now }) {
   return { state: next, events: fresh };
 }
 
+// Accounts a whole read no longer shows, compared with the stored baseline.
+function missingFromBaseline(state, observation) {
+  if (!observation?.natural) return [];
+  const previous = state.lists[listKey(observation.subject.id, observation.list)];
+  if (!previous?.natural) return [];
+  const current = new Set(observation.ids);
+  return previous.ids.filter(otherId => !current.has(otherId));
+}
+
+// Keeps who follows the account and whom it follows, from its own reads. Any
+// row Instagram served proves that relationship, even from a partial read, so
+// a friend just followed can be added before a whole read exists.
+function updateDirectory(directory, observations) {
+  const next = { ...directory };
+  for (const observation of observations.filter(Boolean)) {
+    const flag = observation.list === 'followers' ? 'follower' : 'following';
+    const present = new Set(observation.ids);
+    if (observation.natural) {
+      for (const [key, entry] of Object.entries(next)) {
+        if (entry[flag] && !present.has(key)) next[key] = { ...entry, [flag]: false };
+      }
+    }
+    for (const otherId of observation.ids) {
+      const username = observation.names[otherId];
+      if (!username) continue;
+      next[otherId] = { follower: false, following: false, ...next[otherId], username, [flag]: true };
+    }
+  }
+  const kept = Object.entries(next).filter(([, entry]) => entry.follower || entry.following);
+  return Object.fromEntries(kept.slice(-MAX_DIRECTORY));
+}
+
 function describeEvent(event, ownerId = '') {
   const at = handle => (handle ? `@${handle}` : 'an account');
   if (event.kind === 'rename') return `${at(event.from.username)} is now ${at(event.to.username)}`;
@@ -14103,8 +14400,8 @@ function summarizeEvents(events, ownerId = '', limit = 3) {
   return `${lines.join('; ')}${events.length > limit ? `; +${events.length - limit} more` : ''}`;
 }
 
-function computeNextRun(now, intervalHours, random = Math.random) {
-  const interval = intervalMs(intervalHours);
+function computeNextRun(now, intervalMinutes, random = Math.random) {
+  const interval = intervalMs(intervalMinutes);
   const jitter = (Math.max(0, Math.min(0.999999, random())) - 0.5) * 0.2 * interval;
   return Math.round(now + interval + jitter);
 }
@@ -14122,6 +14419,7 @@ function rateLimitUntil(now, retryDelayMs) {
 }
 
 const STOP_CODES = new Set(['session-expired', 'challenge', 'action-blocked']);
+const LIST_LABEL = { followers: 'followers', following: 'following' };
 
 // The controller owns scheduling, locking and storage. Instagram access is
 // injected so the same audited read engine is used and tests stay offline.
@@ -14142,7 +14440,8 @@ function createFriendWatch({
   }),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
-  subjectGapMs = () => 20_000 + Math.floor(random() * 20_000),
+  subjectGapMs = () => 4_000 + Math.floor(random() * 6_000),
+  confirmGapMs = () => 6_000 + Math.floor(random() * 6_000),
 } = {}) {
   for (const [label, value] of Object.entries({ account, storage, readOwn, readById, withLock })) {
     if (!value) throw new Error(`friend-watch-${label}-required`);
@@ -14161,6 +14460,21 @@ function createFriendWatch({
   const load = (accountKey) => normalizeWatchState(storage.read(accountKey), accountKey);
   const save = async (state) => { await storage.write(state.accountKey, state); return state; };
   const publish = () => { for (const listener of listeners) { try { listener(snapshot()); } catch { /* listener errors stay local */ } } };
+  const setProgress = (text) => { progress = text; publish(); };
+  // A list Instagram reshuffles is read more than once; later passes restart
+  // their own count, so show the most found so far instead of a count that
+  // seems to go backwards.
+  let mostFound = new Map();
+  const progressFor = (who) => (event) => {
+    if (event?.phase !== 'loading' || !LIST_LABEL[event.listType]) return;
+    const key = `${who}:${event.listType}`;
+    const found = Number(event.found) || 0;
+    const most = Math.max(found, mostFound.get(key) || 0);
+    mostFound.set(key, most);
+    setProgress(found < most
+      ? `Re-reading ${who} ${LIST_LABEL[event.listType]} to catch reshuffled accounts · ${most} found`
+      : `Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
+  };
 
   function snapshot() {
     const viewer = currentAccount();
@@ -14199,12 +14513,28 @@ function createFriendWatch({
       if (manual && state.notBefore && now() < state.notBefore) return { ran: false, reason: 'cooldown' };
       const active = new AbortController();
       controller = active;
+      mostFound = new Map();
       const observations = [];
       const notes = [];
       let status = 'complete';
+      const observe = (subject, result, list) => observationFromList({ subject, list, accounts: result?.[list],
+        reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list],
+        withheld: result?.withheld?.[list] });
+      // Someone missing from a whole read is re-read once, a few seconds later,
+      // in this same check. Two whole reads in a row confirm the unfollow now
+      // instead of one full interval later.
+      const confirmMisses = async (subject, found, reread, who) => {
+        for (const observation of found) {
+          if (active.signal.aborted || !missingFromBaseline(state, observation).length) continue;
+          await sleep(confirmGapMs(), active.signal);
+          setProgress(`Double-checking ${who} ${LIST_LABEL[observation.list]}…`);
+          const again = await reread(observation.list);
+          observations.push(observe(subject, again, observation.list));
+        }
+      };
       try {
-        progress = `Reading @${viewer.username}'s Followers and Following…`; publish();
-        const own = await readOwn({ username: viewer.username, signal: active.signal });
+        setProgress(`Reading your followers and following…`);
+        const own = await readOwn({ username: viewer.username, signal: active.signal, onProgress: progressFor('your') });
         const ownerId = id(own?.subjectInstagramId || own?.userId);
         if (name(own?.username) !== viewer.username || !ownerId) {
           throw Object.assign(new Error('Your own account could not be bound to its numeric ID. Nothing was compared.'), { code: 'owner-unbound' });
@@ -14215,38 +14545,53 @@ function createFriendWatch({
         state = { ...state, owner: { id: ownerId, username: viewer.username } };
         const owner = state.owner;
         const lists = ['followers', 'following'];
-        const ownObservations = lists.map(list => observationFromList({ subject: owner, list,
-          accounts: own[list], reason: own.reasons?.[list], rows: own.rows?.[list], naturalEnd: own.ends?.[list],
-          withheld: own.withheld?.[list] }));
+        const ownObservations = lists.map(list => observe(owner, own, list));
+        // Even a partial own read proves who it showed (for adding friends).
+        const ownStart = observations.length;
+        observations.push(...ownObservations);
         // The account's own lists can shuffle too (live: 85 rows, 84 unique).
         // Re-read them by the ID bound in this same run until they are whole.
         if (ownObservations.some(item => !item?.natural)) {
-          progress = `Re-reading @${viewer.username}'s lists until every row is accounted for…`; publish();
-          const whole = await readById({ username: viewer.username, userId: ownerId, signal: active.signal });
-          lists.forEach((list, index) => {
-            if (ownObservations[index]?.natural) return;
-            const candidate = observationFromList({ subject: owner, list, accounts: whole?.[list],
-              reason: whole?.reasons?.[list], rows: whole?.rows?.[list], naturalEnd: whole?.ends?.[list],
-              withheld: whole?.withheld?.[list] });
-            if (candidate?.natural) ownObservations[index] = candidate;
-          });
+          setProgress('Re-reading your lists until every account is accounted for…');
+          try {
+            const whole = await readById({ username: viewer.username, userId: ownerId, signal: active.signal,
+              onProgress: progressFor('your') });
+            lists.forEach((list, index) => {
+              if (ownObservations[index]?.natural) return;
+              const candidate = observe(owner, whole, list);
+              if (candidate?.natural) { ownObservations[index] = candidate; observations[ownStart + index] = candidate; }
+            });
+          } catch (error) {
+            if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
+            notes.push(`Your lists could not be re-read (${String(error?.message || 'unavailable').slice(0, 80)})`);
+          }
         }
-        observations.push(...ownObservations);
+        await confirmMisses(owner, ownObservations, list => readOwn({ username: viewer.username, signal: active.signal,
+          lists: [list], onProgress: progressFor('your') }), 'your');
         for (const [index, friend] of state.watch.entries()) {
           if (active.signal.aborted) break;
           const check = currentAccount();
           if (!check || check.accountKey !== viewer.accountKey) {
             throw Object.assign(new Error('The signed-in account changed. Friend Watch stopped.'), { code: 'account-changed' });
           }
+          const sizes = ['followers', 'following'].map(list => state.stats[listKey(friend.instagramId, list)]);
+          const rows = sizes.reduce((total, entry) => total + (entry?.count || 0), 0);
+          const lastAt = Math.min(...sizes.map(entry => entry?.at || 0));
+          if (!manual && rows > LARGE_LIST_ROWS && lastAt && now() - lastAt < LARGE_LIST_GAP_MS) {
+            notes.push(`@${friend.username} has large lists and is read every 3 hours`);
+            continue;
+          }
           await sleep(subjectGapMs(index), active.signal);
-          progress = `Reading @${friend.username} (${index + 1} of ${state.watch.length})…`; publish();
+          const who = `@${friend.username}'s`;
+          setProgress(`Reading ${who} lists (${index + 1} of ${state.watch.length})…`);
           try {
-            const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal });
+            const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal,
+              onProgress: progressFor(who) });
             const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
-            for (const list of ['followers', 'following']) {
-              observations.push(observationFromList({ subject, list, accounts: result?.[list], reason: result?.reasons?.[list],
-                rows: result?.rows?.[list], naturalEnd: result?.ends?.[list], withheld: result?.withheld?.[list] }));
-            }
+            const found = ['followers', 'following'].map(list => observe(subject, result, list));
+            observations.push(...found);
+            await confirmMisses(subject, found, list => readById({ username: friend.username, userId: friend.instagramId,
+              signal: active.signal, lists: [list], onProgress: progressFor(who) }), who);
           } catch (error) {
             if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
             notes.push(`@${friend.username} could not be read (${String(error?.message || 'unavailable').slice(0, 80)})`);
@@ -14263,13 +14608,32 @@ function createFriendWatch({
       }
       const at = now();
       const applied = applyObservations(state, observations, { now: at });
-      const partial = observations.filter(item => item && !item.natural)
-        .map(item => `@${item.subject.username} ${item.list}`);
+      const ownerId = applied.state.owner?.id || '';
+      const ownObservations = observations.filter(item => item && item.subject.id === ownerId);
+      const directory = updateDirectory(applied.state.directory, ownObservations);
+      // Context the owner cares about: whether they follow the account back.
+      for (const event of applied.events) {
+        if (event.kind === 'rename' || event.to.id !== ownerId) continue;
+        const entry = directory[event.from.id];
+        if (event.kind === 'follow') event.note = entry?.following ? 'You follow them too' : "You don't follow them back";
+        else if (entry?.following) event.note = 'You still follow them';
+      }
+      const stats = { ...applied.state.stats };
+      for (const observation of observations.filter(Boolean)) {
+        if (observation.reason === 'not-read') continue;
+        stats[listKey(observation.subject.id, observation.list)] = {
+          count: observation.ids.length, whole: observation.natural, at, reason: observation.reason.slice(0, 40),
+        };
+      }
+      const partial = [...new Set(observations.filter(item => item && !item.natural && item.reason !== 'not-read')
+        .map(item => `@${item.subject.username} ${item.list}`))];
       if (partial.length) notes.push(`Partial, no changes taken from: ${partial.join(', ')}`);
       const next = {
         ...applied.state,
+        stats,
+        directory,
         lastRunAt: at,
-        nextRunAt: computeNextRun(at, applied.state.intervalHours, random),
+        nextRunAt: computeNextRun(at, applied.state.intervalMinutes, random),
         lastResult: {
           at,
           status,
@@ -14299,6 +14663,16 @@ function createFriendWatch({
     }, TICK_MS);
   }
 
+  const findFriend = (state, handle) => {
+    const fromDirectory = Object.entries(state.directory || {}).find(([, entry]) => entry.username === handle);
+    if (fromDirectory) return fromDirectory[0];
+    if (!state.owner) return '';
+    const fromLists = ['followers', 'following']
+      .map(list => state.lists[listKey(state.owner.id, list)])
+      .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle);
+    return fromLists ? fromLists[0] : '';
+  };
+
   return Object.freeze({
     start() { schedule(); void run().catch(() => {}); },
     checkNow: () => run({ manual: true }),
@@ -14306,25 +14680,45 @@ function createFriendWatch({
     busy: () => Boolean(controller),
     snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    setEnabled: enabled => update(state => ({ ...state, enabled: enabled === true,
-      nextRunAt: enabled === true ? (state.nextRunAt || now()) : state.nextRunAt })),
-    setInterval: hours => update(state => ({ ...state,
-      intervalHours: INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours,
-      nextRunAt: state.lastRunAt ? computeNextRun(state.lastRunAt, INTERVAL_CHOICES_HOURS.includes(hours) ? hours : state.intervalHours, random) : state.nextRunAt })),
+    async setEnabled(enabled) {
+      const next = await update(state => ({ ...state, enabled: enabled === true,
+        nextRunAt: enabled === true ? now() : state.nextRunAt }));
+      // Turning it on starts the first check now instead of on the next tick.
+      if (enabled === true && !controller) void run().catch(() => {});
+      return next;
+    },
+    setInterval: minutes => update(state => {
+      const chosen = INTERVAL_CHOICES_MINUTES.includes(minutes) ? minutes : state.intervalMinutes;
+      return { ...state, intervalMinutes: chosen,
+        nextRunAt: state.lastRunAt ? computeNextRun(state.lastRunAt, chosen, random) : state.nextRunAt };
+    }),
     setNotify: enabled => update(state => ({ ...state, notify: enabled === true })),
+    // People the account follows or is followed by, for one-click adding.
+    suggestions(query = '', limit = 8) {
+      const viewer = currentAccount();
+      if (!viewer) return [];
+      const state = load(viewer.accountKey);
+      const watched = new Set(state.watch.map(entry => entry.instagramId));
+      const text = String(query || '').trim().replace(/^@/, '').toLowerCase();
+      return Object.entries(state.directory)
+        .filter(([key, entry]) => !watched.has(key) && key !== state.owner?.id && (!text || entry.username.includes(text)))
+        .sort(([, left], [, right]) => {
+          const rank = entry => (entry.username.startsWith(text) ? 0 : 1) + (entry.follower && entry.following ? 0 : 0.5);
+          return rank(left) - rank(right) || left.username.localeCompare(right.username);
+        })
+        .slice(0, Math.max(1, Math.min(50, limit)))
+        .map(([key, entry]) => ({ instagramId: key, ...entry }));
+    },
     async addWatch(username) {
       const handle = name(username);
       if (!handle) throw new Error('Enter an Instagram username.');
       const viewer = currentAccount();
       if (!viewer) throw new Error('Open Instagram while signed in to use Friend Watch.');
-      const findFriend = state => (state.owner ? ['followers', 'following']
-        .map(list => state.lists[listKey(state.owner.id, list)])
-        .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle) : null);
       // No separate "check first" step: read the account's own lists when they
       // are missing or the friend is newer than the last check.
       const before = load(viewer.accountKey);
       const alreadyWatched = before.watch.some(entry => entry.username === handle);
-      if (!controller && !alreadyWatched && handle !== before.owner?.username && (!before.owner || !findFriend(before))) {
+      if (!controller && !alreadyWatched && handle !== before.owner?.username && (!before.owner || !findFriend(before, handle))) {
         await run({ manual: true });
       }
       return update(state => {
@@ -14334,31 +14728,34 @@ function createFriendWatch({
         if (handle === state.owner.username) throw new Error('Your own account is always watched.');
         if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
         if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
-        const match = findFriend(state);
+        const match = findFriend(state, handle);
         if (!match) throw new Error(`@${handle} is not in your Followers or Following.`);
         // Adding the first friend turns automatic checks on; it stays one switch to turn off.
         const turnOn = state.watch.length === 0 && !state.enabled;
-        return { ...state, watch: [...state.watch, { instagramId: match[0], username: handle, addedAt: now() }],
+        return { ...state, watch: [...state.watch, { instagramId: match, username: handle, addedAt: now() }],
           enabled: state.enabled || turnOn,
-          nextRunAt: turnOn ? computeNextRun(now(), state.intervalHours, random) : state.nextRunAt };
+          nextRunAt: turnOn ? computeNextRun(now(), state.intervalMinutes, random) : state.nextRunAt };
       });
     },
     removeWatch: instagramId => update(state => ({ ...state,
       watch: state.watch.filter(entry => entry.instagramId !== id(instagramId)),
       lists: Object.fromEntries(Object.entries(state.lists).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
       pending: Object.fromEntries(Object.entries(state.pending).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
+      stats: Object.fromEntries(Object.entries(state.stats).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
     })),
-    markSeen: () => update(state => ({ ...state, events: state.events.map(event => ({ ...event, seen: true })) })),
+    markSeen: () => update(state => (state.events.some(event => !event.seen)
+      ? { ...state, events: state.events.map(event => ({ ...event, seen: true })) } : null)),
     dispose() { disposed = true; clearTimer(timer); controller?.abort(); listeners.clear(); },
   });
 }
 
-return Object.freeze({ FRIEND_WATCH_SCHEMA, MAX_WATCHED_FRIENDS, MAX_WATCHED_LIST, INTERVAL_CHOICES_HOURS, DEFAULT_INTERVAL_HOURS, MAX_EVENTS, intervalMs, emptyWatchState, normalizeWatchState, observationFromList, applyObservations, describeEvent, summarizeEvents, computeNextRun, runDecision, rateLimitUntil, createFriendWatch });
+return Object.freeze({ FRIEND_WATCH_SCHEMA, MAX_WATCHED_FRIENDS, MAX_WATCHED_LIST, INTERVAL_CHOICES_MINUTES, DEFAULT_INTERVAL_MINUTES, MAX_EVENTS, LARGE_LIST_ROWS, LARGE_LIST_GAP_MS, intervalMs, emptyWatchState, normalizeWatchState, observationFromList, applyObservations, missingFromBaseline, updateDirectory, describeEvent, summarizeEvents, computeNextRun, runDecision, rateLimitUntil, createFriendWatch });
 })();
 localModules["extension/friend-watch-panel.js"] = (() => {
-const { INTERVAL_CHOICES_HOURS, MAX_WATCHED_FRIENDS, describeEvent } = localModules["extension/friend-watch.js"];
+const { INTERVAL_CHOICES_MINUTES, MAX_WATCHED_FRIENDS, describeEvent } = localModules["extension/friend-watch.js"];
 
-const FEED_LIMIT = 50;
+const FEED_LIMIT = 60;
+const SUGGESTION_LIMIT = 6;
 
 function duration(ms) {
   const minutes = Math.max(1, Math.round(ms / 60_000));
@@ -14373,11 +14770,35 @@ function clock(at) {
   catch { return ''; }
 }
 
+function timeOfDay(at) {
+  try { return new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  catch { return ''; }
+}
+
+function ago(at, now = Date.now()) {
+  if (!at) return '';
+  const ms = Math.max(0, now - at);
+  if (ms < 60_000) return 'just now';
+  if (ms < 60 * 60_000) return `${Math.round(ms / 60_000)} min ago`;
+  if (ms < 24 * 60 * 60_000) return `${Math.round(ms / (60 * 60_000))} h ago`;
+  return clock(at);
+}
+
+function dayLabel(at, now) {
+  const day = value => { const date = new Date(value); return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`; };
+  if (day(at) === day(now)) return 'Today';
+  if (day(at) === day(now - 24 * 60 * 60_000)) return 'Yesterday';
+  try { return new Date(at).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }
+  catch { return ''; }
+}
+
+const intervalLabel = minutes => (minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hour${minutes === 60 ? '' : 's'}`);
+
 function statusLine(snapshot, now = Date.now()) {
   if (!snapshot?.available) return 'Open Instagram while signed in to use Friend Watch.';
   if (snapshot.running) return snapshot.progress || 'Checking…';
   const state = snapshot.state;
-  const last = state.lastResult?.at ? `Last check ${clock(state.lastResult.at)}: ${state.lastResult.detail}` : 'Not checked yet.';
+  const last = state.lastResult?.at ? `Last check ${ago(state.lastResult.at, now)}: ${state.lastResult.detail}` : 'Not checked yet.';
   if (!state.enabled) return `Automatic checks are off. ${last}`;
   const decision = snapshot.decision;
   if (decision?.reason === 'cooldown') return `Instagram asked for a pause. Next check in ${duration(decision.waitMs)}. ${last}`;
@@ -14385,12 +14806,75 @@ function statusLine(snapshot, now = Date.now()) {
   return `Next check in ${duration(state.nextRunAt - now)}. ${last}`;
 }
 
+const STYLE = `
+.fw{display:grid;gap:12px;min-width:0}
+.fw .card{margin:0}
+.fw h2,.fw h3{margin:0}
+.fw h2{font-size:17px}.fw h3{font-size:14px}
+.fw-hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.fw-pill{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 10px;border-radius:999px;font-size:11px;font-weight:750;border:1px solid var(--insta-toolbox-line);color:var(--insta-toolbox-text-muted)}
+.fw-pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;opacity:.55}
+.fw-pill[data-state="on"]{color:var(--insta-toolbox-success);border-color:currentColor}
+.fw-pill[data-state="on"]::before{opacity:1}
+.fw-pill[data-state="busy"]{color:var(--insta-toolbox-accent);border-color:currentColor}
+.fw-pill[data-state="busy"]::before{opacity:1;animation:fw-pulse 1s ease-in-out infinite}
+@keyframes fw-pulse{50%{opacity:.25}}
+.fw-status{margin:6px 0 0;color:var(--insta-toolbox-text-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.fw-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.fw-actions .button{flex:1 1 120px}
+.fw-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.fw-toggle{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 10px;border:1px solid var(--insta-toolbox-line);border-radius:9px;font-size:12px;font-weight:650}
+.fw-toggle input{width:18px;height:18px;margin:0;accent-color:var(--insta-toolbox-accent)}
+.fw-interval{display:grid;gap:4px;font-size:11px;color:var(--insta-toolbox-text-muted)}
+.fw-interval select{min-height:44px}
+.fw-settings .fw-toggle:first-child{grid-column:1/-1}
+.fw-people,.fw-feed,.fw-suggest{list-style:none;margin:8px 0 0;padding:0}
+.fw-person{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center;padding:9px 0;border-top:1px solid var(--insta-toolbox-line)}
+.fw-person:first-child{border-top:0}
+.fw-name{display:flex;align-items:center;gap:6px;min-width:0;font-weight:700;font-size:13px}
+.fw-name a{color:inherit;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fw-name a:hover,.fw-name a:focus-visible{text-decoration:underline}
+.fw-tag{flex:0 0 auto;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--insta-toolbox-accent) 16%,transparent);color:var(--insta-toolbox-text);font-size:10px;font-weight:750}
+.fw-counts{grid-column:1;color:var(--insta-toolbox-text-muted);font-size:11px;line-height:1.4}
+.fw-person .button{grid-row:1/span 2;grid-column:2;min-height:44px;padding:4px 10px;font-size:12px}
+.fw-add{margin-top:10px}
+.fw-add label{display:block;margin-bottom:6px;color:var(--insta-toolbox-text-muted);font-size:12px}
+.fw-add-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.fw-add-row input{min-height:44px;min-width:0}
+.fw-suggest{display:flex;flex-wrap:wrap;gap:6px}
+.fw-suggest button{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:4px 10px;border:1px solid var(--insta-toolbox-line);border-radius:999px;background:transparent;color:inherit;font-size:12px;font-weight:650}
+.fw-suggest button small{color:var(--insta-toolbox-text-muted);font-weight:500}
+.fw-suggest button:hover{border-color:var(--insta-toolbox-accent)}
+.fw-note{margin:8px 0 0;color:var(--insta-toolbox-text-muted);font-size:11px;line-height:1.45}
+.fw-feed-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.fw-filters{display:flex;gap:4px}
+.fw-filters button{min-height:44px;min-width:44px;padding:2px 12px;border:1px solid var(--insta-toolbox-line);border-radius:999px;background:transparent;color:var(--insta-toolbox-text-muted);font-size:11px;font-weight:700}
+.fw-filters button[aria-pressed="true"]{background:var(--insta-toolbox-text);border-color:var(--insta-toolbox-text);color:var(--insta-toolbox-bg)}
+.fw-day{padding:10px 0 2px;color:var(--insta-toolbox-text-muted);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
+.fw-event{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;align-items:start;padding:7px 6px;border-radius:8px;font-size:12px}
+.fw-event.is-new{background:color-mix(in srgb,var(--insta-toolbox-accent) 11%,transparent)}
+.fw-event a{color:inherit;font-weight:700;text-decoration:none}
+.fw-event a:hover,.fw-event a:focus-visible{text-decoration:underline}
+.fw-icon{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:12px;font-weight:800;background:color-mix(in srgb,var(--insta-toolbox-success) 20%,transparent);color:var(--insta-toolbox-success)}
+.fw-icon[data-kind="unfollow"]{background:color-mix(in srgb,var(--insta-toolbox-danger) 18%,transparent);color:var(--insta-toolbox-danger)}
+.fw-icon[data-kind="rename"]{background:color-mix(in srgb,var(--insta-toolbox-text) 12%,transparent);color:var(--insta-toolbox-text)}
+.fw-event small{display:block;margin-top:2px;color:var(--insta-toolbox-text-muted);font-size:11px}
+.fw-new{color:var(--insta-toolbox-accent);font-weight:800}
+.fw-empty{margin:10px 0 0;color:var(--insta-toolbox-text-muted);font-size:12px}
+.fw-feed-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.fw-feed-actions .button{flex:1 1 120px;min-height:44px}
+.fw details summary{min-height:44px;display:flex;align-items:center;font-weight:700;font-size:12px}
+@container (max-width:340px){.fw-settings{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.fw-pill[data-state="busy"]::before{animation:none}}
+`;
+
 function mountFriendWatchPanel({
   container,
   document: doc = globalThis.document,
   watch,
   onStatus = () => {},
   onDownload = () => {},
+  onUnseen = () => {},
   notificationPermission = () => 'unsupported',
   requestNotificationPermission = async () => 'unsupported',
   now = Date.now,
@@ -14403,52 +14887,92 @@ function mountFriendWatchPanel({
     return node;
   };
   const button = (text, className = 'button quiet') => { const node = create('button', text, className); node.type = 'button'; return node; };
-  const checkbox = (text) => {
-    const label = create('label', null, 'check');
-    const input = create('input'); input.type = 'checkbox';
-    label.append(input, doc.createTextNode(` ${text}`));
-    return { label, input };
+  const role = (node, value) => { node.dataset.role = value; return node; };
+  const profileLink = (username) => {
+    const link = create('a', `@${username}`);
+    link.href = `https://www.instagram.com/${username}/`;
+    return link;
   };
 
-  const lead = create('p', `Get notified when people follow or unfollow you, or when up to ${MAX_WATCHED_FRIENDS} friends you choose follow or unfollow someone. Checks run in this browser while an Instagram tab is open; nothing leaves this device.`, 'lead');
+  const root = create('section', null, 'fw');
+  root.setAttribute('aria-labelledby', 'insta-toolbox-friend-watch-title');
+  const style = create('style', STYLE);
+
+  // Hero: what it is doing now, and the one button that matters.
+  const hero = create('div', null, 'card fw-hero');
+  const heroTop = create('div', null, 'fw-hero-top');
+  const heroCopy = create('div');
+  const title = create('h2', 'Friend Watch'); title.id = 'insta-toolbox-friend-watch-title';
   // The toolbox keeps exactly one live region; actions announce through onStatus.
-  const status = create('p', '', 'setting-note'); status.dataset.role = 'friend-watch-status';
-  const auto = checkbox('Check automatically');
-  auto.input.dataset.role = 'friend-watch-enabled';
-  const intervalField = create('div', null, 'field');
-  const intervalLabel = create('label', 'Check every');
-  const interval = create('select'); interval.dataset.role = 'friend-watch-interval';
-  interval.id = 'insta-toolbox-friend-watch-interval'; intervalLabel.htmlFor = interval.id;
-  for (const hours of INTERVAL_CHOICES_HOURS) {
-    const option = create('option', `${hours} hours`); option.value = String(hours); interval.append(option);
+  const status = role(create('p', '', 'fw-status'), 'friend-watch-status');
+  heroCopy.append(title, status);
+  const pill = role(create('span', 'Off', 'fw-pill'), 'friend-watch-pill');
+  heroTop.append(heroCopy, pill);
+  const actions = create('div', null, 'fw-actions');
+  const startWatching = role(button('Start watching', 'button primary big'), 'friend-watch-start');
+  const check = role(button('Check now', 'button'), 'friend-watch-check');
+  const stop = role(button('Stop check', 'button danger'), 'friend-watch-stop'); stop.hidden = true;
+  actions.append(startWatching, check, stop);
+  const settings = create('div', null, 'fw-settings');
+  const toggle = (text, dataRole) => {
+    const label = create('label', null, 'fw-toggle');
+    const input = create('input'); input.type = 'checkbox'; input.dataset.role = dataRole;
+    label.append(input, doc.createTextNode(text));
+    return { label, input };
+  };
+  const auto = toggle('Check automatically', 'friend-watch-enabled');
+  const intervalField = create('label', null, 'fw-interval');
+  intervalField.append(doc.createTextNode('Check every'));
+  const interval = role(create('select'), 'friend-watch-interval');
+  interval.id = 'insta-toolbox-friend-watch-interval';
+  for (const minutes of INTERVAL_CHOICES_MINUTES) {
+    const option = create('option', intervalLabel(minutes)); option.value = String(minutes); interval.append(option);
   }
-  intervalField.append(intervalLabel, interval);
-  const notify = checkbox('Desktop notifications');
-  notify.input.dataset.role = 'friend-watch-notify';
+  intervalField.append(interval);
+  const notify = toggle('Desktop alerts', 'friend-watch-notify');
+  settings.append(auto.label, intervalField, notify.label);
+  hero.append(heroTop, actions, settings);
 
-  const watchTitle = create('strong', 'Watched friends');
-  const watchNote = create('p', 'Your own account is always watched. Friends must be in your Followers or Following.', 'setting-note');
-  const watchList = create('ul', null, 'list'); watchList.dataset.role = 'friend-watch-list';
-  const addField = create('div', null, 'field');
+  // People: you first, then friends, each with what the last read found.
+  const peopleCard = create('div', null, 'card');
+  const peopleTitle = create('h3', 'Watching');
+  const people = role(create('ul', null, 'fw-people'), 'friend-watch-list');
+  const add = create('div', null, 'fw-add');
   const addLabel = create('label', 'Add a friend');
-  const addInput = create('input'); addInput.type = 'text'; addInput.autocomplete = 'off'; addInput.spellcheck = false;
-  addInput.placeholder = 'username'; addInput.id = 'insta-toolbox-friend-watch-add'; addLabel.htmlFor = addInput.id;
-  addInput.dataset.role = 'friend-watch-add-input';
-  const add = button('Add'); add.dataset.role = 'friend-watch-add';
-  addField.append(addLabel, addInput, add);
+  const addRow = create('div', null, 'fw-add-row');
+  const addInput = role(create('input'), 'friend-watch-add-input');
+  addInput.type = 'text'; addInput.autocomplete = 'off'; addInput.spellcheck = false;
+  addInput.placeholder = 'Search your followers and following';
+  addInput.id = 'insta-toolbox-friend-watch-add'; addLabel.htmlFor = addInput.id;
+  const addButton = role(button('Add'), 'friend-watch-add');
+  addRow.append(addInput, addButton);
+  const suggestions = role(create('ul', null, 'fw-suggest'), 'friend-watch-suggestions');
+  const addNote = create('p', `Watch up to ${MAX_WATCHED_FRIENDS} people from your Followers or Following and see who they follow and who follows them.`, 'fw-note');
+  add.append(addLabel, addRow, suggestions, addNote);
+  peopleCard.append(peopleTitle, people, add);
 
-  const toolbar = create('div', null, 'toolbar');
-  const check = button('Check now', 'button'); check.dataset.role = 'friend-watch-check';
-  const stop = button('Stop Friend Watch'); stop.dataset.role = 'friend-watch-stop'; stop.hidden = true;
-  const seen = button('Mark all seen'); seen.dataset.role = 'friend-watch-seen';
-  const download = button('Download changes'); download.dataset.role = 'friend-watch-download';
-  toolbar.append(check, stop, seen, download);
+  // Changes feed.
+  const feedCard = create('div', null, 'card');
+  const feedHead = create('div', null, 'fw-feed-head');
+  const feedTitle = create('h3', 'Changes');
+  const filters = create('div', null, 'fw-filters');
+  filters.setAttribute('role', 'group');
+  filters.setAttribute('aria-label', 'Show changes');
+  const filterButtons = new Map();
+  for (const [value, text] of [['all', 'All'], ['you', 'You'], ['friends', 'Friends']]) {
+    const chip = button(text, ''); chip.dataset.filter = value;
+    filterButtons.set(value, chip); filters.append(chip);
+  }
+  feedHead.append(feedTitle, filters);
+  const empty = create('p', 'No changes yet. The first check saves a starting point; follows and unfollows show up here after that.', 'fw-empty');
+  const feed = role(create('ul', null, 'fw-feed'), 'friend-watch-feed');
+  const feedActions = create('div', null, 'fw-feed-actions');
+  const seen = role(button('Mark all seen'), 'friend-watch-seen');
+  const download = role(button('Download changes'), 'friend-watch-download');
+  feedActions.append(seen, download);
+  feedCard.append(feedHead, empty, feed, feedActions);
 
-  const feedTitle = create('strong', 'Recent changes');
-  const feed = create('ul', null, 'list'); feed.dataset.role = 'friend-watch-feed';
-  const empty = create('p', 'No changes recorded yet. The first check only saves a starting point.', 'setting-note');
-
-  const station = create('details', null, 'settings-inline');
+  const station = create('details', null, 'card');
   station.append(create('summary', 'Run it 24/7 for free'));
   for (const text of [
     'Friend Watch is your own browser acting as the server, so your Instagram sign-in never leaves your devices.',
@@ -14456,50 +14980,183 @@ function mountFriendWatchPanel({
     'Keep one Instagram tab open with this toolbox installed. Only one tab runs checks; the others wait.',
     'In Chrome, open Settings, Performance and add instagram.com to "Always keep these sites active" so the tab is not put to sleep.',
     'If the computer sleeps, the next check runs as soon as the tab wakes up. Rate-limit pauses from Instagram are always respected.',
-  ]) station.append(create('p', text, 'setting-note'));
+  ]) station.append(create('p', text, 'fw-note'));
+  const privacy = create('p', 'Checks read Instagram\'s live lists in this browser while an Instagram tab is open; nothing leaves this device. Unfollows are confirmed by a second read before they are shown.', 'fw-note');
 
-  container.replaceChildren(lead, status, auto.label, intervalField, notify.label, watchTitle, watchNote,
-    watchList, addField, toolbar, feedTitle, empty, feed, station);
+  root.append(style, hero, peopleCard, feedCard, station, privacy);
+  container.replaceChildren(root);
+
+  let filter = 'all';
+  let highlighted = new Set();
+  let visible = false;
+  let lastUnseen = -1;
 
   const act = async (operation, success) => {
     try { await operation(); if (success) onStatus(success); }
     catch (error) { onStatus(String(error?.message || 'Friend Watch could not do that.')); }
   };
 
+  function countsLine(state, subjectId) {
+    const part = (list) => {
+      const entry = state.stats?.[`${subjectId}:${list}`];
+      if (!entry) return null;
+      return `${entry.whole ? '' : 'at least '}${entry.count.toLocaleString()} ${list}`;
+    };
+    const lines = [part('followers'), part('following')].filter(Boolean);
+    if (!lines.length) return 'Not read yet';
+    const at = Math.max(...['followers', 'following'].map(list => state.stats?.[`${subjectId}:${list}`]?.at || 0));
+    const hidden = ['followers', 'following'].some(list => /withheld/.test(state.stats?.[`${subjectId}:${list}`]?.reason || ''));
+    return `${lines.join(' · ')}${at ? ` · ${ago(at, now())}` : ''}${hidden ? ' · Instagram hides some accounts' : ''}`;
+  }
+
+  function renderPeople(snapshot) {
+    const state = snapshot.state;
+    const rows = [];
+    if (state?.owner) {
+      const row = create('li', null, 'fw-person');
+      const nameLine = create('div', null, 'fw-name');
+      nameLine.append(profileLink(state.owner.username), create('span', 'You', 'fw-tag'));
+      row.append(nameLine, create('div', countsLine(state, state.owner.id), 'fw-counts'));
+      rows.push(row);
+    }
+    for (const entry of state?.watch || []) {
+      const row = create('li', null, 'fw-person');
+      const nameLine = create('div', null, 'fw-name');
+      nameLine.append(profileLink(entry.username));
+      const remove = button('Remove');
+      remove.setAttribute('aria-label', `Stop watching @${entry.username}`);
+      remove.disabled = snapshot.running;
+      remove.addEventListener('click', () => act(() => watch.removeWatch(entry.instagramId), `Stopped watching @${entry.username}.`));
+      row.append(nameLine, remove, create('div', countsLine(state, entry.instagramId), 'fw-counts'));
+      rows.push(row);
+    }
+    if (!rows.length) {
+      const row = create('li', null, 'fw-person');
+      row.append(create('div', 'Your own account is always watched. Start watching to read your lists.', 'fw-counts'));
+      rows.push(row);
+    }
+    people.replaceChildren(...rows);
+  }
+
+  function renderSuggestions(snapshot) {
+    const state = snapshot.state;
+    const full = !state || state.watch.length >= MAX_WATCHED_FRIENDS;
+    const list = full || !snapshot.available ? [] : watch.suggestions?.(addInput.value, SUGGESTION_LIMIT) || [];
+    suggestions.replaceChildren(...list.map((entry) => {
+      const item = create('li');
+      const chip = button('', '');
+      chip.append(doc.createTextNode(`@${entry.username}`),
+        create('small', entry.follower && entry.following ? 'mutual' : entry.follower ? 'follows you' : 'you follow'));
+      chip.setAttribute('aria-label', `Watch @${entry.username}`);
+      chip.disabled = snapshot.running;
+      chip.addEventListener('click', () => addFriend(entry.username));
+      item.append(chip);
+      return item;
+    }));
+    suggestions.hidden = list.length === 0;
+  }
+
+  function eventRow(event, ownerId) {
+    const row = create('li', null, `fw-event${highlighted.has(event.id) || !event.seen ? ' is-new' : ''}`);
+    const icon = create('span', event.kind === 'follow' ? '+' : event.kind === 'unfollow' ? '−' : '↻', 'fw-icon');
+    icon.dataset.kind = event.kind;
+    icon.setAttribute('aria-hidden', 'true');
+    const body = create('div');
+    const line = create('span');
+    if (!event.seen) line.append(create('strong', 'New · ', 'fw-new'));
+    const who = (party, self, capital) => (party.id && party.id === ownerId
+      ? doc.createTextNode(capital ? 'You' : 'you')
+      : party.username ? profileLink(party.username) : doc.createTextNode('an account'));
+    if (event.kind === 'rename') {
+      line.append(event.from.username ? profileLink(event.from.username) : doc.createTextNode('an account'),
+        doc.createTextNode(' is now '), event.to.username ? profileLink(event.to.username) : doc.createTextNode('an account'));
+    } else {
+      const self = event.from.id === ownerId;
+      const verb = event.kind === 'follow' ? ' followed ' : self ? ' no longer follow ' : ' no longer follows ';
+      line.append(who(event.from, true, true), doc.createTextNode(verb), who(event.to, false, false));
+    }
+    const meta = [event.note, timeOfDay(event.at)].filter(Boolean).join(' · ');
+    body.append(line, create('small', meta));
+    if (event.kind === 'unfollow') row.title = 'Missing on two whole reads in a row. The account may also have been deactivated, restricted, or blocked.';
+    row.append(icon, body);
+    return row;
+  }
+
+  function renderFeed(snapshot) {
+    const state = snapshot.state;
+    const ownerId = state?.owner?.id || '';
+    const events = [...(state?.events || [])].reverse()
+      .filter(event => filter === 'all' || (filter === 'you' ? event.scope === 'you' : event.scope !== 'you'))
+      .slice(0, FEED_LIMIT);
+    const rows = [];
+    let lastDay = '';
+    for (const event of events) {
+      const label = dayLabel(event.at, now());
+      if (label !== lastDay) { rows.push(create('li', label, 'fw-day')); lastDay = label; }
+      rows.push(eventRow(event, ownerId));
+    }
+    feed.replaceChildren(...rows);
+    empty.hidden = events.length > 0;
+    if (!events.length && (state?.events || []).length) empty.textContent = 'No changes match this filter.';
+    else empty.textContent = 'No changes yet. The first check saves a starting point; follows and unfollows show up here after that.';
+    for (const [value, chip] of filterButtons) chip.setAttribute('aria-pressed', String(value === filter));
+  }
+
   function render(snapshot = watch.snapshot()) {
     const state = snapshot.state;
     status.textContent = statusLine(snapshot, now());
     const disabled = !snapshot.available;
-    for (const control of [auto.input, interval, notify.input, addInput, add, check, seen, download]) control.disabled = disabled;
+    for (const control of [auto.input, interval, notify.input, addInput, addButton, check, seen, download, startWatching]) control.disabled = disabled;
+    pill.textContent = snapshot.running ? 'Checking' : state?.enabled ? 'On' : 'Off';
+    pill.dataset.state = snapshot.running ? 'busy' : state?.enabled ? 'on' : 'off';
     check.hidden = snapshot.running; stop.hidden = !snapshot.running;
-    if (!state) { watchList.replaceChildren(); feed.replaceChildren(); empty.hidden = false; return; }
-    auto.input.checked = state.enabled;
-    interval.value = String(state.intervalHours);
-    notify.input.checked = state.notify && notificationPermission() === 'granted';
-    add.disabled = disabled || snapshot.running || state.watch.length >= MAX_WATCHED_FRIENDS;
-    watchList.replaceChildren(...state.watch.map((entry) => {
-      const row = create('li');
-      const remove = button('Remove'); remove.setAttribute('aria-label', `Stop watching @${entry.username}`);
-      remove.disabled = snapshot.running;
-      remove.addEventListener('click', () => act(() => watch.removeWatch(entry.instagramId), `Stopped watching @${entry.username}.`));
-      row.append(create('span', `@${entry.username}`), doc.createTextNode(' '), remove);
-      return row;
-    }));
-    const events = [...state.events].reverse().slice(0, FEED_LIMIT);
-    empty.hidden = events.length > 0;
-    feed.replaceChildren(...events.map((event) => {
-      const row = create('li');
-      if (!event.seen) row.append(create('strong', 'New · '));
-      row.append(doc.createTextNode(`${describeEvent(event, state.owner?.id)} · ${clock(event.at)}`));
-      if (event.kind === 'unfollow') row.title = 'Missing on two checks in a row. The account may also have been deactivated, restricted, or blocked.';
-      return row;
-    }));
+    startWatching.hidden = snapshot.running || !snapshot.available || state?.enabled === true;
+    check.className = startWatching.hidden ? 'button primary big' : 'button quiet';
+    check.textContent = state?.lastRunAt || state?.enabled ? 'Check now' : 'Check once';
+    // While it is off, Start watching is the one way to turn it on; the
+    // switch appears once it is on, to turn it off again.
+    auto.label.hidden = !state?.enabled;
+    if (state) {
+      auto.input.checked = state.enabled;
+      interval.value = String(state.intervalMinutes);
+      notify.input.checked = state.notify && notificationPermission() === 'granted';
+      addButton.disabled = disabled || snapshot.running || state.watch.length >= MAX_WATCHED_FRIENDS;
+      addInput.disabled = disabled || state.watch.length >= MAX_WATCHED_FRIENDS;
+      addLabel.textContent = state.watch.length >= MAX_WATCHED_FRIENDS ? `Watching the maximum of ${MAX_WATCHED_FRIENDS} friends` : 'Add a friend';
+    }
+    renderPeople(snapshot);
+    renderSuggestions(snapshot);
+    renderFeed(snapshot);
     seen.disabled = disabled || snapshot.unseen === 0;
+    if (snapshot.unseen !== lastUnseen) { lastUnseen = snapshot.unseen; try { onUnseen(snapshot.unseen); } catch { /* badge only */ } }
+    if (visible && snapshot.unseen > 0 && !snapshot.running) markVisibleSeen(snapshot);
+  }
+
+  // Changes count as seen once the tab shows them; they stay highlighted
+  // until the tab is left so nothing disappears while it is being read.
+  function markVisibleSeen(snapshot) {
+    for (const event of snapshot.state?.events || []) if (!event.seen) highlighted.add(event.id);
+    void watch.markSeen().catch(() => {});
+  }
+
+  async function addFriend(raw) {
+    const handle = String(raw || '').trim().replace(/^@/, '').toLowerCase();
+    if (!handle) { onStatus('Type a username or pick someone below.'); return; }
+    await act(async () => {
+      onStatus(`Adding @${handle}…`);
+      await watch.addWatch(handle);
+      addInput.value = '';
+      render();
+      onStatus(watch.snapshot().state?.enabled
+        ? `Watching @${handle}. Their first check saves a starting point; changes show up after that.`
+        : `Watching @${handle}. Turn on Check automatically to get alerts.`);
+    });
   }
 
   auto.input.addEventListener('change', () => act(() => watch.setEnabled(auto.input.checked),
-    auto.input.checked ? 'Friend Watch will check automatically while Instagram is open.' : 'Automatic Friend Watch checks are off.'));
-  interval.addEventListener('change', () => act(() => watch.setInterval(Number(interval.value))));
+    auto.input.checked ? 'Friend Watch is on and checks while Instagram is open.' : 'Automatic Friend Watch checks are off.'));
+  interval.addEventListener('change', () => act(() => watch.setInterval(Number(interval.value)),
+    `Friend Watch checks every ${intervalLabel(Number(interval.value))}.`));
   notify.input.addEventListener('change', () => act(async () => {
     if (notify.input.checked && notificationPermission() !== 'granted') {
       const result = await requestNotificationPermission();
@@ -14510,35 +15167,44 @@ function mountFriendWatchPanel({
     }
     await watch.setNotify(notify.input.checked);
   }));
-  add.addEventListener('click', () => act(async () => {
-    const handle = addInput.value.trim().replace(/^@/, '');
-    if (handle) onStatus(`Adding @${handle}…`);
-    await watch.addWatch(addInput.value);
-    addInput.value = '';
-    onStatus(watch.snapshot().state?.enabled
-      ? `Watching @${handle}. Friend Watch checks automatically; the first check saves a starting point.`
-      : `Watching @${handle}. Turn on Check automatically to get notified.`);
-  }));
-  addInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } });
-  check.addEventListener('click', () => act(async () => {
+  addButton.addEventListener('click', () => addFriend(addInput.value));
+  addInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void addFriend(addInput.value); } });
+  addInput.addEventListener('input', () => renderSuggestions(watch.snapshot()));
+  const runCheck = async () => {
     const result = await watch.checkNow();
     if (!result?.ran) {
       const reasons = { busy: 'Another toolbox task is running. Try again when it finishes.', cooldown: 'Instagram asked for a pause; Friend Watch will try again after it.',
-        locked: 'Another Instagram tab is already running Friend Watch.', 'account-unverified': 'Open Instagram while signed in first.' };
+        locked: 'Another Instagram tab is already running Friend Watch.', running: 'A check is already running.',
+        'account-unverified': 'Open Instagram while signed in first.' };
       throw new Error(reasons[result?.reason] || 'Friend Watch did not start.');
     }
+    const found = result.events?.length || 0;
+    onStatus(result.status === 'complete'
+      ? found ? `${found} change${found === 1 ? '' : 's'} found.` : 'Checked. No changes since the last check.'
+      : watch.snapshot().state?.lastResult?.detail || 'Friend Watch stopped.');
+  };
+  check.addEventListener('click', () => act(runCheck));
+  startWatching.addEventListener('click', () => act(async () => {
+    await watch.setEnabled(true);
+    onStatus('Friend Watch is on. The first check is reading your lists now.');
   }));
   stop.addEventListener('click', () => { watch.stop(); onStatus('Stopping Friend Watch. Lists finished before Stop are kept; the rest wait for the next check.'); });
   seen.addEventListener('click', () => act(() => watch.markSeen()));
   download.addEventListener('click', () => act(() => onDownload(watch.snapshot())));
+  for (const [value, chip] of filterButtons) chip.addEventListener('click', () => { filter = value; renderFeed(watch.snapshot()); });
 
   const unsubscribe = watch.subscribe(render);
   render();
-  const refresh = setInterval(() => render(), 60_000);
-  return Object.freeze({ render, dispose() { unsubscribe(); clearInterval(refresh); } });
+  const refresh = setInterval(() => render(), 30_000);
+  return Object.freeze({
+    render,
+    shown() { visible = true; render(); },
+    hidden() { visible = false; highlighted = new Set(); render(); },
+    dispose() { unsubscribe(); clearInterval(refresh); },
+  });
 }
 
-return Object.freeze({ statusLine, mountFriendWatchPanel });
+return Object.freeze({ ago, statusLine, mountFriendWatchPanel });
 })();
 globalThis.InstaToolboxInboxDiscovery = Object.freeze({ create: localModules['extension/inbox-userscript-discovery.js'].createUserscriptInboxDiscovery });
 globalThis.InstaToolboxInboxPanel = Object.freeze({ mount: localModules['extension/inbox-userscript-panel.js'].mountUserscriptInboxPanel });
@@ -14571,7 +15237,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
     'accounts', 'about', 'api', 'developer', 'direct', 'emails', 'explore',
     'legal', 'privacy', 'reels', 'settings', 'stories', 'terms', 'web',
   ]);
-  const VIEWS = ['checker', 'account', 'messages'];
+  const VIEWS = ['checker', 'watch', 'account', 'messages'];
   const ACCENTS = new Set(['rose', 'violet', 'blue']);
   const BLURS = new Set(['none', 'soft', 'strong']);
   const LAUNCHER_SIZES = new Set(['standard', 'large']);
@@ -14928,6 +15594,8 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
   let preferences = normalizePreferences(GM_getValue(PREFERENCES_KEY, preferencesDefaults()));
   let cleanupPreferences = cleanupSettings.normalize(GM_getValue(cleanupSettings.STORAGE_KEY, null));
   let lastFocusedElement = null;
+  // Friend Watch marks changes seen only while its tab is on screen.
+  let friendWatchShown = false;
   const CHECKER_RESULTS_PAGE_SIZE = 25;
   const CHECKER_CATEGORY_KEYS = Object.freeze({
     'not-following-me-back': 'notFollowingMeBack',
@@ -15300,14 +15968,17 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       .header:active { cursor: grabbing; }
       .header button, .header select, .header summary, .header input { cursor: default; }
       .header h1 { margin: 0; min-width: 0; overflow-wrap: normal; word-break: keep-all; font-size: 16px; line-height: 1.15; white-space: nowrap; }
-      .tabs { display: grid; grid-template-columns: repeat(3,minmax(44px,1fr)); border-bottom: 1px solid var(--insta-toolbox-line, #d8ddd4); background: color-mix(in srgb, var(--insta-toolbox-bg-sunken, #eef1ec) var(--insta-toolbox-alpha-strong), transparent); }
+      .tabs { display: grid; grid-template-columns: repeat(4,minmax(44px,1fr)); border-bottom: 1px solid var(--insta-toolbox-line, #d8ddd4); background: color-mix(in srgb, var(--insta-toolbox-bg-sunken, #eef1ec) var(--insta-toolbox-alpha-strong), transparent); }
       .tab { position: relative; transition: background var(--insta-toolbox-motion-fast, 120ms) var(--insta-toolbox-ease, ease), color var(--insta-toolbox-motion-fast, 120ms) var(--insta-toolbox-ease, ease); min-height: 48px; border: 0; border-bottom: 3px solid transparent; padding: 6px 3px; background: transparent; color: var(--insta-toolbox-text-muted, #616a61); font-size: 11px; font-weight: 700; }
       .tab[aria-selected="true"] { border-bottom-color: var(--insta-toolbox-accent, #b83d67); color: var(--insta-toolbox-text, #172018); background: color-mix(in srgb, var(--insta-toolbox-bg-raised, #fff) 72%, transparent); }
+      .tab-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--insta-toolbox-accent); color: var(--insta-toolbox-on-accent); font-size: 10px; font-weight: 800; line-height: 1; vertical-align: 1px; }
+      .launcher-badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; display: grid; place-items: center; border-radius: 999px; background: var(--insta-toolbox-accent); color: var(--insta-toolbox-on-accent); font-size: 11px; font-weight: 800; box-shadow: 0 0 0 2px var(--insta-toolbox-bg); }
       .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
       .view { padding: 16px; }
       .lead { margin: 0 0 12px; color: var(--insta-toolbox-text-muted, #606960); font-size: 12px; }
       .card { margin-bottom: 10px; border: 1px solid var(--insta-toolbox-line, #d8ddd4); border-radius: 10px; padding: 12px; background: color-mix(in srgb, var(--insta-toolbox-bg-raised, #fff) var(--insta-toolbox-alpha-strong), transparent); }
       .card h2, .card h3 { margin: 0 0 6px; font-size: 15px; }
+      .card:empty { display: none; }
       .card p { margin: 4px 0 0; color: var(--insta-toolbox-text-muted, #687068); font-size: 12px; overflow-wrap: break-word; word-break: normal; }
       .card > strong, .card > span { display: block; }
       .card > strong + span { margin-top: 4px; }
@@ -15455,7 +16126,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       @media (forced-colors: active) { .panel,.card,.tool,.metric,.header,.footer,.run-panel,.confirm-dialog,.settings-dialog { background:Canvas; } .panel,.card,.tool,.metric,.confirm-dialog,.settings-dialog { border:2px solid CanvasText; } .tab:focus-visible { outline:2px solid Highlight; outline-offset:-3px; box-shadow:none; } }
       @media (forced-colors: active) { .settings-inline > summary, .settings-section > label, .setting-option > label { color: CanvasText; } }
     </style>
-    <button class="launcher" type="button" data-action="open" aria-label="Open Insta Toolbox; drag or use arrow keys to move" aria-expanded="false" title="Drag to move · Click to open">IT</button>
+    <button class="launcher" type="button" data-action="open" aria-label="Open Insta Toolbox; drag or use arrow keys to move" aria-expanded="false" title="Drag to move · Click to open">IT<span class="launcher-badge" data-role="launcher-badge" aria-hidden="true" hidden></span></button>
     <aside class="panel" aria-label="Insta Toolbox" hidden>
       <header class="header">
         <button class="handle" type="button" data-role="move" aria-label="Move toolbox; use arrow keys for precise movement" title="Drag to move">✥</button>
@@ -15472,6 +16143,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       </div>
       <nav class="tabs" role="tablist" aria-label="Insta Toolbox tools">
         <button id="insta-toolbox-tab-checker" class="tab" type="button" role="tab" data-view="checker" aria-controls="insta-toolbox-panel-checker" aria-selected="true" tabindex="0">Mutual Checker</button>
+        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Friend Watch<span class="tab-badge" data-role="friend-watch-badge" aria-hidden="true" hidden></span></button>
         <button id="insta-toolbox-tab-account" class="tab" type="button" role="tab" data-view="account" aria-controls="insta-toolbox-panel-account" aria-selected="false" tabindex="-1">Presence</button>
         <button id="insta-toolbox-tab-messages" class="tab" type="button" role="tab" data-view="messages" aria-controls="insta-toolbox-panel-messages" aria-selected="false" tabindex="-1">DM Unsend</button>
       </nav>
@@ -15481,9 +16153,10 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           <div class="card" data-role="comparison"></div>
           <div data-role="loaded-insights"></div>
           <section class="card comparison-browser" data-role="comparison-browser" aria-labelledby="insta-toolbox-comparison-browser-title" hidden><h2 id="insta-toolbox-comparison-browser-title">Comparison list</h2><div class="comparison-controls"><div class="field"><label for="insta-toolbox-comparison-category">Show accounts</label><select id="insta-toolbox-comparison-category" data-role="comparison-category" aria-controls="insta-toolbox-comparison-list"><option value="not-following-me-back">Don't follow you back</option><option value="i-do-not-follow-back">You don't follow back</option><option value="mutuals">Mutuals</option></select></div><div class="field"><label for="insta-toolbox-filter">Find a username</label><input id="insta-toolbox-filter" type="search" inputmode="search" autocomplete="off" spellcheck="false" placeholder="Search usernames" data-role="result-filter" aria-controls="insta-toolbox-comparison-list"></div></div><p id="insta-toolbox-comparison-count" class="comparison-count" data-role="comparison-count" tabindex="-1"></p><ul id="insta-toolbox-comparison-list" class="list comparison-list" data-role="comparison-list" aria-describedby="insta-toolbox-comparison-count"></ul><button class="button quiet comparison-more" type="button" data-action="show-more-comparison" data-role="comparison-more" hidden>Show more</button></section>
-          <details class="settings-inline" data-role="friend-watch-section"><summary>Friend Watch</summary><div data-role="friend-watch"></div></details>
+          
           <details class="settings-inline"><summary>Capture lists and export</summary><p class="lead">If the account check fails, open Followers or Following and scan that list.</p><ol class="steps" data-role="checker-steps"><li class="step" data-step="following"><span class="step-num">1</span><div class="step-body"><strong>Scan Following</strong><span data-role="step-following">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-following">Scan Following</button></li><li class="step" data-step="followers"><span class="step-num">2</span><div class="step-body"><strong>Scan Followers</strong><span data-role="step-followers">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-followers">Scan Followers</button></li><li class="step" data-step="compare"><span class="step-num">3</span><div class="step-body"><strong>Compare</strong><span data-role="step-compare">Scan both lists first</span></div></li></ol><ul class="list" data-role="capture-list"></ul><div class="toolbar"><button class="button quiet" type="button" data-action="capture">Capture visible rows</button><button class="button quiet" type="button" data-action="download-list">Download raw list</button><button class="button quiet" type="button" data-action="download-comparison-json">Download JSON</button><button class="button quiet" type="button" data-action="clear-capture">Clear checker</button></div><div class="field"><label for="insta-toolbox-list-type">Raw list</label><select id="insta-toolbox-list-type" data-role="list-type"><option value="following">Following</option><option value="followers">Followers</option></select></div></details></section>
-        <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div></section>
+        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="friend-watch"></div></section>
+        <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div><div class="card" data-role="presence-growth"></div></section>
         <section id="insta-toolbox-panel-messages" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-messages" data-panel="messages" hidden><p class="lead">Remove messages you sent in this conversation.</p><div class="toolbar"><button class="button danger big" type="button" data-action="run-unsend" data-role="unsend-primary">Unsend DMs</button></div>
           <div class="card" data-role="dm-summary" hidden><strong data-role="dm-summary-title"></strong><span data-role="dm-summary-detail"></span></div>
           <div class="setting-option" data-role="unsend-reactions-option" hidden><label><input type="checkbox" data-role="unsend-reactions"> Remove my reactions afterward</label></div>
@@ -16716,6 +17389,18 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         view: 'account',
       };
     }
+    if (preferences.view === 'watch') {
+      const watching = friendWatch?.snapshot?.();
+      if (!watching?.available) {
+        return { tone: 'warning', title: 'Verify your signed-in account',
+          detail: 'Open Home, then Friend Watch can read your lists.', view: 'watch' };
+      }
+      return watching.running
+        ? { tone: 'ready', title: 'Friend Watch is checking', detail: 'Reading live lists from Instagram. You can keep browsing.', view: 'watch' }
+        : watching.state?.enabled
+          ? { tone: 'ready', title: 'Friend Watch is on', detail: 'Checks run while an Instagram tab is open.', view: 'watch' }
+          : { tone: 'ready', title: 'Friend Watch is off', detail: 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+    }
     if (preferences.view === 'account') {
       return inspectPresenceAccount().accountVerified
         ? { tone: 'ready', title: 'Presence ready',
@@ -17170,7 +17855,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         const listed = result.listed?.[listType] === true && Number.isSafeInteger(rows);
         const reads = result.passes?.[listType] > 1 ? ` across ${result.passes[listType]} reads` : '';
         if (listed && reason === 'count-mismatch' && Number.isSafeInteger(expected)) {
-          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you.`);
+          partialDetails.push(`${label}: all ${rows.toLocaleString('en-US')} accounts Instagram listed were read${reads}; the profile shows ${expected.toLocaleString('en-US')}, which can include accounts Instagram does not list to you. Instagram updates that profile total only when the page reloads, so after a recent follow or unfollow, reload the profile and check again.`);
           continue;
         }
         if (reason === 'instagram-withheld-rows') {
@@ -18576,7 +19261,8 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           return proven.length === 1 ? { ...proven[0], usable: location.origin === 'https://www.instagram.com' } : ordinary;
         };
         presenceGrowthPanel = globalThis.InstaToolboxPresenceGrowthPanel.mount({
-        container: query('[data-role="presence-routine"]'), document,
+        // Below Live Like Me: growth campaigns are the secondary Presence tool.
+        container: query('[data-role="presence-growth"]'), document,
         inspectAccount: inspectPresenceAccount,
         inspectReadAccount: inspectGrowthReadAccount,
         readFollowing: () => state.capture.subjectUsername === inspectPresenceAccount().accountId
@@ -18644,6 +19330,15 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
   if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
     const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
     const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
+    // Only one Instagram tab runs a check; the others redraw when it saves.
+    const friendWatchListeners = new Set();
+    const listenForFriendWatch = (accountKey) => {
+      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
+      friendWatchListeners.add(accountKey);
+      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
+        if (remote) friendWatchPanel?.render();
+      });
+    };
     friendWatch = globalThis.InstaToolboxFriendWatch.create({
       account: () => {
         const account = inspectPresenceAccount();
@@ -18651,23 +19346,16 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           accountKey: account.accountKey, username: account.accountId };
       },
       storage: {
-        read: accountKey => GM_getValue(friendWatchKey(accountKey), null),
+        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
         write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
       },
-      // Background reads never open native dialogs: no native fallback here.
-      readOwn: async ({ username, signal }) => {
-        try {
-          return await engine.fetchFollowerComparison({ username, signal, retryRateLimits: false,
-            maxAccounts: 5_000, maxDurationMs: 10 * 60_000 });
-        } catch (error) {
-          if (error?.lookupRoutesRetired === true) {
-            throw Object.assign(new Error('Friend Watch could not confirm your account on this page. Reload Instagram and try again.'),
-              { code: 'owner-unbound' });
-          }
-          throw error;
-        }
-      },
-      readById: ({ username, userId, signal }) => engine.fetchRelationshipListsById({ username, userId, signal }),
+      // Background reads never open native dialogs and never use the profile
+      // header, whose counters stay stale until Instagram is refreshed. Own
+      // lists are read by the signed-in account's own ID on any page.
+      readOwn: ({ username, signal, lists, onProgress }) => engine.fetchOwnRelationshipLists({ username, signal, lists, onProgress,
+        maxAccounts: 5_000, maxDurationMs: 10 * 60_000 }),
+      readById: ({ username, userId, signal, lists, onProgress }) => engine.fetchRelationshipListsById({ username, userId, signal,
+        lists, onProgress }),
       // One tab runs Friend Watch at a time; the others skip that tick.
       withLock: (name, task) => {
         const locks = globalThis.navigator?.locks;
@@ -18681,16 +19369,28 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
         new api(title, { body, tag: 'insta-toolbox-friend-watch' });
         return true;
       },
+      // Live Like Me can run for hours through the page itself; list reads do
+      // not touch it, so Friend Watch keeps checking alongside it. It still
+      // waits for other list reads, follow runs and message cleanup.
       busy: () => {
         const dm = dmRunner?.snapshot();
         return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-          || presencePanel?.busy() || presenceGrowthPanel?.busy() || inboxPanel?.busy()
+          || presenceGrowthPanel?.busy() || inboxPanel?.busy()
           || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
           || state.run?.status === 'running');
       },
     });
     friendWatchPanel = globalThis.InstaToolboxFriendWatchPanel.mount({
       container: query('[data-role="friend-watch"]'), document, watch: friendWatch, onStatus: status,
+      onUnseen: (count) => {
+        const label = count > 99 ? '99+' : String(count);
+        for (const badge of [query('[data-role="friend-watch-badge"]'), query('[data-role="launcher-badge"]')]) {
+          if (!badge) continue;
+          badge.textContent = count > 0 ? label : '';
+          badge.hidden = count <= 0;
+        }
+        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Friend Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Friend Watch');
+      },
       onDownload: (snapshot) => {
         const watchState = snapshot?.state;
         if (!watchState) throw new Error('Open Instagram while signed in to download Friend Watch changes.');
@@ -18704,6 +19404,22 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
     friendWatch.start();
+    // Keep the status strip in step with Friend Watch while its tab is open.
+    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    // Changes count as seen only while the Friend Watch tab is on screen.
+    const watchSection = query('[data-panel="watch"]');
+    const shellPanel = query('.panel');
+    const syncWatchVisibility = () => {
+      const visible = Boolean(watchSection && shellPanel && !watchSection.hidden && !shellPanel.hidden);
+      if (visible === friendWatchShown) return;
+      friendWatchShown = visible;
+      if (visible) friendWatchPanel.shown(); else friendWatchPanel.hidden();
+    };
+    if (typeof MutationObserver === 'function') {
+      const visibility = new MutationObserver(syncWatchVisibility);
+      for (const node of [watchSection, shellPanel].filter(Boolean)) visibility.observe(node, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    syncWatchVisibility();
   }
   // Instagram renders the signed-in navigation after this script mounts, so
   // wait (bounded) until the own account is provable on this same profile.
