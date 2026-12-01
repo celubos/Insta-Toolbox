@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createInstagramClient, createRequestBudget } from '../extension/watch/client.js';
+import { describeEvent } from '../extension/watch/change-engine.js';
+import { createWatchEngine } from '../extension/watch/engine.js';
+import { createWatchStore } from '../extension/watch/store.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const homeHtml = (id = '100', username = 'owner_name') => `<html>${'x'.repeat(1200)}
+<script>{"require":[["PolarisViewer",[],{"data":{"id":"${id}","username":"${username}"}}]]}</script>
+<script>{"appScopedIdentity":"${id}"}</script>
+<script>["DTSGInitialData",[],{"token":"dtsg-abc"}],["LSD",[],{"token":"lsd-abc"}],{"csrf_token":"csrf-abc"}</script></html>`;
+
+// A small fake Instagram: lists by account, profiles, DM threads, and switches
+// to make it rate-limit, fail one account, or sign in someone else.
+function fakeInstagram() {
+  const world = {
+    viewer: { id: '100', username: 'owner_name' },
+    lists: {},
+    profiles: {},
+    threads: {},
+    failLists: new Set(),
+    rateLimit: false,
+    requests: [],
+    stalls: null,
+  };
+  const reply = (status, body, url = 'https://www.instagram.com/') => ({ status, url, headers: { get: () => null }, text: async () => body });
+  const fetchImpl = async (href, init) => {
+    const url = new URL(href);
+    world.requests.push(`${init.method} ${url.pathname}${url.searchParams.get('max_id') ? `?max_id=${url.searchParams.get('max_id')}` : ''}`);
+    if (world.rateLimit) return reply(429, '');
+    if (init.method === 'POST') {
+      const body = new URLSearchParams(init.body);
+      const name = body.get('fb_api_req_friendly_name');
+      const variables = JSON.parse(body.get('variables'));
+      const toNode = (fbid) => ({
+        thread_fbid: fbid, is_group: false, viewer_id: '7100',
+        users: [{ pk: '300', username: 'pal', interop_messaging_user_fbid: '7300' }],
+        slide_messages: { edges: (world.threads[fbid] || []).map((message) => ({ node: {
+          message_id: message.id, timestamp_ms: String(message.ts), sender_fbid: message.sender || '7300',
+          content_type: 'TEXT', content: { text_body: message.text }, tombstone_reason: null,
+        } })) },
+      });
+      if (name === 'PolarisDirectInboxQuery') {
+        return reply(200, JSON.stringify({ data: { inbox: { edges: Object.keys(world.threads).map((fbid) => ({ node: toNode(fbid) })) } } }));
+      }
+      if (name === 'IGDThreadDetailQuery') {
+        return reply(200, JSON.stringify({ data: { get_slide_thread_nullable: { as_ig_direct_thread: toNode(variables.thread_fbid) } } }));
+      }
+      return reply(200, 'for (;;);{"error":1}');
+    }
+    if (url.pathname === '/') return reply(200, homeHtml(world.viewer.id, world.viewer.username));
+    const list = url.pathname.match(/^\/api\/v1\/friendships\/(\d+)\/(followers|following)\/$/);
+    if (list) {
+      const [, id, type] = list;
+      if (world.failLists.has(id)) return reply(404, '<html>missing</html>', href);
+      const all = world.lists[`${id}:${type}`] || [];
+      const offset = Number(url.searchParams.get('max_id') || 0);
+      if (world.stalls && world.stalls.at === world.requests.length) world.stalls.controller.abort();
+      const page = all.slice(offset, offset + 25);
+      const more = offset + 25 < all.length;
+      return reply(200, JSON.stringify({ status: 'ok', users: page.map((uid) => ({ pk: uid, username: `u${uid}` })),
+        has_more: more, ...(more ? { next_max_id: String(offset + 25) } : {}) }), href);
+    }
+    if (url.pathname === '/api/v1/feed/reels_tray/') return reply(200, JSON.stringify({ status: 'ok', tray: [] }), href);
+    const profile = url.pathname.match(/^\/([a-z0-9._]+)\/$/);
+    if (profile) {
+      const known = world.profiles[profile[1]];
+      if (known === false) return reply(200, `<html>${'n'.repeat(50)}</html>`, href);
+      return reply(200, `<meta content="10 Followers, 10 Following, ${known?.posts ?? 5} Posts" /><script>"page_id":"profilePage_${known?.id || '1'}"</script>`, href);
+    }
+    return reply(404, '', href);
+  };
+  return { world, fetchImpl };
+}
+
+function memoryKv() {
+  const data = new Map();
+  return { data, get: async (key) => structuredClone(data.get(key)), set: async (key, value) => { data.set(key, structuredClone(value)); }, remove: async (key) => { data.delete(key); } };
+}
+
+async function setup({ people = [], settings = {} } = {}) {
+  const { world, fetchImpl } = fakeInstagram();
+  const clock = { now: Date.UTC(2026, 11, 2, 9) };
+  const now = () => clock.now;
+  const kv = memoryKv();
+  const store = createWatchStore({ kv, namespace: 'acct-100', now });
+  const client = createInstagramClient({ fetchImpl, now, sleep: async () => {}, budget: createRequestBudget({ perHour: 10_000, now }) });
+  const alerts = [];
+  const engine = createWatchEngine({ client, store, now, onEvents: (events) => alerts.push(...events) });
+  await engine.updateSettings({ track: { stories: false, posts: false, dms: false }, ...settings });
+  for (const person of people) await engine.addPerson(person);
+  await engine.completeSetup();
+  return { world, clock, store, engine, alerts, kv };
+}
+
+const ids = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => String(from + index));
+const feed = async (store) => (await store.read('events')).items;
+
+test('the first check takes quiet baselines for you and every friend', async () => {
+  const ctx = await setup({ people: [{ id: '200', username: 'friend_one' }] });
+  ctx.world.lists = { '100:followers': ids(1, 30), '100:following': ids(31, 40), '200:followers': ids(50, 60), '200:following': ids(61, 62) };
+  const result = await ctx.engine.tick({ maxJobs: 10 });
+  assert.equal(result.ran, 2);
+  const meta = await ctx.store.read('meta');
+  assert.deepEqual(meta.owner, { id: '100', username: 'owner_name' });
+  assert.equal(meta.personStatus['100'].followers.whole, true);
+  assert.equal(meta.personStatus['200'].following.count, 2);
+  assert.equal((await feed(ctx.store)).length, 0);
+  assert.equal(meta.status.state, 'watching');
+  assert.ok(meta.status.wakeAt > ctx.clock.now);
+});
+
+test('an unfollow shows as maybe, the same check confirms it, and a profile check names it', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ids(1, 5), '100:following': [] };
+  await ctx.engine.tick({ maxJobs: 5 });
+  ctx.world.lists['100:followers'] = ['1', '2', '3', '4'];
+  ctx.world.profiles.u5 = { id: '5' };
+  ctx.clock.now += 16 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 5 });
+  const events = await feed(ctx.store);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].status, 'confirmed', 'the quick re-read in the same check confirmed it');
+  assert.equal(events[0].classification, 'unfollowed');
+  assert.equal(describeEvent(events[0]), '@u5 unfollowed you');
+  assert.ok(ctx.alerts.some((event) => event.status === 'maybe'));
+  assert.ok(ctx.alerts.some((event) => event.status === 'confirmed'));
+  assert.equal((await ctx.store.read('meta')).unseen, 1);
+  await ctx.engine.markSeen();
+  assert.equal((await ctx.store.read('meta')).unseen, 0);
+});
+
+test('a missing account that cannot be found is marked unavailable and rechecked daily', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ids(1, 3), '100:following': [] };
+  await ctx.engine.tick({ maxJobs: 5 });
+  ctx.world.lists['100:followers'] = ['1', '2'];
+  ctx.world.profiles.u3 = false;
+  ctx.clock.now += 16 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 5 });
+  const [event] = await feed(ctx.store);
+  assert.equal(event.classification, 'unavailable');
+  assert.ok((await ctx.store.read('meta')).unavailable['3']);
+  // Next day the account is back.
+  ctx.world.profiles.u3 = { id: '3' };
+  ctx.clock.now += 25 * HOUR;
+  await ctx.engine.tick({ maxJobs: 5 });
+  const events = await feed(ctx.store);
+  assert.equal(describeEvent(events[events.length - 1]), '@u3 is back (account available again)');
+});
+
+test('one friend failing never stops the others, and it retries in 15 minutes', async () => {
+  const ctx = await setup({ people: [{ id: '200', username: 'friend_one' }, { id: '300', username: 'friend_two' }] });
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'], '300:followers': ['3'], '300:following': ['4'] };
+  ctx.world.failLists.add('200');
+  await ctx.engine.tick({ maxJobs: 10 });
+  const meta = await ctx.store.read('meta');
+  assert.equal(meta.personStatus['200'].error.kind, 'route-unavailable');
+  assert.match(meta.personStatus['200'].error.text, /no longer serves/);
+  assert.equal(meta.personStatus['300'].followers.whole, true, 'friend_two was still read');
+  const retryAt = meta.jobs['lists:200'].lastRunAt + HOUR;
+  assert.equal(retryAt - ctx.clock.now, 15 * MINUTE);
+});
+
+test('a limit warning pauses everything with back-off; nothing is sent until it ends', async () => {
+  const ctx = await setup({ people: [{ id: '200', username: 'friend_one' }] });
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'], '200:followers': ['3'], '200:following': ['4'] };
+  ctx.world.rateLimit = true;
+  const result = await ctx.engine.tick({ maxJobs: 10 });
+  assert.equal(result.stopped, 'rate-limited');
+  let meta = await ctx.store.read('meta');
+  assert.equal(meta.status.state, 'paused');
+  assert.equal(meta.status.detail, 'Instagram asked to slow down.');
+  assert.equal(meta.backoff.until - ctx.clock.now, 15 * MINUTE);
+  const sent = ctx.world.requests.length;
+  ctx.world.rateLimit = false;
+  ctx.clock.now += 5 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 10 });
+  assert.equal(ctx.world.requests.length, sent, 'still paused');
+  ctx.clock.now += 11 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 10 });
+  meta = await ctx.store.read('meta');
+  assert.equal(meta.personStatus['200'].following.whole, true);
+});
+
+test('a different signed-in account stops checks and asks for you', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ['1'], '100:following': [] };
+  await ctx.engine.tick({ maxJobs: 5 });
+  ctx.world.viewer = { id: '555', username: 'someone_else' };
+  // The signed-in page is re-read every 20 minutes (lists are by ID, so reads
+  // in between still describe the right people).
+  ctx.clock.now += 21 * MINUTE;
+  const result = await ctx.engine.tick({ maxJobs: 5 });
+  assert.equal(result.stopped, 'account-changed');
+  const meta = await ctx.store.read('meta');
+  assert.equal(meta.status.state, 'needs-you');
+  assert.equal(meta.status.detail, 'A different account is signed in.');
+  assert.equal(meta.owner.id, '100');
+});
+
+test('a new person is read right away, and the friend limit holds unless lifted', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'], '400:followers': ['5'], '400:following': [] };
+  await ctx.engine.tick({ maxJobs: 5 });
+  await ctx.engine.addPerson({ id: '400', username: 'new_friend' });
+  await ctx.engine.tick({ maxJobs: 1 });
+  assert.equal((await ctx.store.read('meta')).personStatus['400'].followers.count, 1);
+  for (let index = 0; index < 9; index += 1) await ctx.engine.addPerson({ id: String(500 + index), username: `p${index}` });
+  await assert.rejects(ctx.engine.addPerson({ id: '999', username: 'one_more' }), /up to 10 people/);
+  await ctx.engine.updateSettings({ uncapped: true });
+  await ctx.engine.addPerson({ id: '999', username: 'one_more' });
+  await assert.rejects(ctx.engine.addPerson({ id: '100', username: 'owner_name' }), /always watched/);
+});
+
+test('a check stopped mid-list resumes from the same page on the next tick', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ids(1, 60), '100:following': [] };
+  const controller = new AbortController();
+  // Stop after the second list page arrives.
+  ctx.world.stalls = { at: 3, controller };
+  const stopped = await ctx.engine.tick({ maxJobs: 5, signal: controller.signal });
+  assert.equal(stopped.stopped, true);
+  const checkpoints = await ctx.store.read('checkpoints');
+  assert.ok(checkpoints['100:followers'], 'the unfinished read was saved');
+  ctx.world.stalls = null;
+  const before = ctx.world.requests.filter((entry) => entry.includes('/followers/')).length;
+  await ctx.engine.tick({ maxJobs: 5 });
+  const followerPages = ctx.world.requests.filter((entry) => entry.includes('/followers/')).slice(before);
+  assert.ok(!followerPages.includes('GET /api/v1/friendships/100/followers/'), 'did not start over from page one');
+  assert.equal((await ctx.store.read('meta')).personStatus['100'].followers.count, 60);
+  assert.deepEqual(await ctx.store.read('checkpoints'), {});
+});
+
+test('only one check runs at a time', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ['1'], '100:following': [] };
+  const [first, second] = await Promise.all([ctx.engine.tick({ maxJobs: 5 }), ctx.engine.tick({ maxJobs: 5 })]);
+  assert.deepEqual(second, { skipped: 'busy' });
+  assert.equal(first.ran, 1);
+});
+
+test('DMs wait for Instagram\'s query IDs, then catch an unsent message', async () => {
+  const ctx = await setup({ settings: { track: { yourLists: false, dms: true, stories: false, posts: false } } });
+  ctx.world.threads = { 9001: [{ id: 'mid.$a', ts: 1000, text: 'first' }, { id: 'mid.$b', ts: 2000, text: 'itspike test' }] };
+  await ctx.engine.tick({ maxJobs: 1 });
+  let meta = await ctx.store.read('meta');
+  assert.equal(meta.jobs['dm-inbox'].outcome, 'query-unknown');
+  await assert.rejects(ctx.engine.learnQuery('IGDSendMessageMutation', { docId: '1234567' }), /not on the Watch read list/);
+  await ctx.engine.learnQuery('PolarisDirectInboxQuery', { docId: '28881837051457834', variables: { device_id_for_iris_subscription: 'x' } });
+  await ctx.engine.learnQuery('IGDThreadDetailQuery', { docId: '40139187875726817', variables: { thread_fbid: '0', min_uq_seq_id: '5' } });
+  ctx.clock.now += 16 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 5 });
+  meta = await ctx.store.read('meta');
+  assert.equal(meta.ownerFbid, '7100');
+  assert.deepEqual(meta.dmQueue, [], 'the new thread was read in depth and left the queue');
+  assert.equal((await feed(ctx.store)).length, 0, 'first sight only caches');
+  // The second account unsends "itspike test".
+  ctx.world.threads['9001'] = [{ id: 'mid.$a', ts: 1000, text: 'first' }];
+  ctx.clock.now += 6 * MINUTE;
+  await ctx.engine.tick({ maxJobs: 5 });
+  const [event] = await feed(ctx.store);
+  assert.equal(describeEvent(event), '@pal unsent a message');
+  assert.equal(event.message.text, 'itspike test');
+  const threadRequests = ctx.world.requests.filter((entry) => entry.startsWith('POST'));
+  assert.ok(threadRequests.length >= 3);
+});
+
+test('the request log holds routes and outcomes, never response content', async () => {
+  const ctx = await setup();
+  ctx.world.lists = { '100:followers': ['1'], '100:following': [] };
+  await ctx.engine.tick({ maxJobs: 5 });
+  const { entries } = await ctx.store.read('log');
+  assert.ok(entries.some((entry) => entry.route === 'friendships' && entry.outcome === 'ok'));
+  assert.ok(entries.some((entry) => entry.kind === 'job' && entry.job === 'lists:100'));
+  assert.doesNotMatch(JSON.stringify(entries), /dtsg-abc|lsd-abc|csrf-abc|u1/);
+});
