@@ -34,6 +34,7 @@ Setup happens in the app. It asks whether Insta Toolbox should start with Window
   - repeated passes stopped finding anyone new.
 
   Pages where Instagram skipped rows are never complete.
+- **Lists you can't see.** When a friend's list comes back empty but their profile shows people in it (a private account you don't follow, for example), Watch says so on their card and keeps no record of it. If Instagram shows the list later, that first read is a quiet starting point.
 - **Why someone is gone.** After a confirmed removal, one profile check says which of these it was:
   - **unfollowed**;
   - **account unavailable**: deactivated, deleted or blocked you, which Instagram shows the same way;

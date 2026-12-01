@@ -69,7 +69,7 @@ function fakeInstagram() {
     if (profile) {
       const known = world.profiles[profile[1]];
       if (known === false) return reply(200, `<html>${'n'.repeat(50)}</html>`, href);
-      return reply(200, `<meta content="10 Followers, 10 Following, ${known?.posts ?? 5} Posts" /><script>"page_id":"profilePage_${known?.id || '1'}"</script>`, href);
+      return reply(200, `<meta content="${known?.followers ?? 10} Followers, ${known?.following ?? 10} Following, ${known?.posts ?? 5} Posts" /><script>"page_id":"profilePage_${known?.id || '1'}"</script>`, href);
     }
     return reply(404, '', href);
   };
@@ -320,6 +320,42 @@ test('an account saved without its username learns it on the next tick, in setup
   client.forgetSession();
   await engine.tick();
   assert.equal((await store.read('meta')).status.state, 'setting-up', 'a page with no username never stops Watch');
+});
+
+test('a friend list Instagram does not show you is never a baseline, so showing it later reports nobody', async () => {
+  // Live 2026-12-01: a private account's lists came back empty (status ok, no
+  // rows) while its profile said 1,230 followers and 1,150 following.
+  const ctx = await setup({ people: [{ id: '200', username: 'private_friend' }] });
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'] };
+  ctx.world.profiles.private_friend = { id: '200', followers: 1230, following: 1150, posts: 0 };
+  await ctx.engine.tick();
+  const meta = await ctx.store.read('meta');
+  assert.equal(meta.personStatus['200'].followers.reason, 'not-shown');
+  assert.equal(meta.personStatus['200'].following.whole, false);
+  const lists = await ctx.store.read('lists');
+  assert.equal(lists['200:followers'], undefined, 'no empty baseline is kept');
+  assert.equal(lists['200:following'], undefined);
+  const profileReads = ctx.world.requests.filter((request) => request === 'GET /private_friend/').length;
+  assert.equal(profileReads, 1, 'one profile read settles both lists');
+
+  // They accept your follow request: the lists appear, and that first read
+  // is a quiet starting point.
+  ctx.world.lists['200:followers'] = ids(1000, 1029);
+  ctx.world.lists['200:following'] = ids(2000, 2009);
+  ctx.clock.now += 2 * HOUR;
+  await ctx.engine.tick();
+  const after = await ctx.store.read('meta');
+  assert.equal(after.personStatus['200'].followers.whole, true);
+  assert.equal(after.personStatus['200'].followers.count, 30);
+  assert.equal((await feed(ctx.store)).length, 0, 'nobody is reported as new');
+
+  // A friend whose profile really shows nobody keeps an empty baseline.
+  const empty = await setup({ people: [{ id: '300', username: 'brand_new' }] });
+  empty.world.lists = { '100:followers': ['1'], '100:following': ['2'] };
+  empty.world.profiles.brand_new = { id: '300', followers: 0, following: 0, posts: 0 };
+  await empty.engine.tick();
+  assert.equal((await empty.store.read('meta')).personStatus['300'].followers.whole, true);
+  assert.ok((await empty.store.read('lists'))['300:followers'].baseline, 'a real empty list is a baseline');
 });
 
 test('a long friend list is read in steps between other reads, then becomes the baseline', async () => {

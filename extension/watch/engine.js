@@ -25,6 +25,8 @@ const MAX_DM_QUEUE = 10;
 // back a few minutes later between other people's reads.
 export const SPREAD_LIST_ROWS = 500;
 const CONTINUE_AFTER_MS = 5 * MINUTE;
+// A profile read this recent settles whether an empty list is shown to you.
+const PROFILE_FRESH_MS = 6 * 60 * 60_000;
 const KEEP_MODES = new Set(['record', 'text', 'thumbnail', 'media']);
 const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
@@ -112,12 +114,45 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
     });
   }
 
+  // A friend's list that comes back empty while their profile shows people
+  // in it is not shown to you (a private account you don't follow, for
+  // example). It is never a baseline: if Instagram shows it later, that read
+  // starts quietly instead of reporting everyone in it as new.
+  async function listNotShown(subject, list, read, signal) {
+    if (subject.isOwner || !read.whole || (read.served || 0) > 0) return false;
+    let profile = (await store.read('profiles'))[subject.id];
+    if (!profile || !(now() - (profile.at || 0) < PROFILE_FRESH_MS)) {
+      await runProfile(subject, signal);
+      profile = (await store.read('profiles'))[subject.id];
+    }
+    const shown = profile?.[list]?.value;
+    return !Number.isFinite(shown) || shown > 0;
+  }
+
+  async function markNotShown(subject, list) {
+    const at = now();
+    await store.transact(['lists', 'meta'], ({ lists, meta }) => {
+      delete lists[`${subject.id}:${list}`];
+      const person = meta.personStatus[subject.id] || {};
+      if (person.reading?.list === list) delete person.reading;
+      meta.personStatus[subject.id] = {
+        ...person,
+        [list]: { at, whole: false, reason: 'not-shown', count: 0, hidden: 0 },
+        error: null,
+      };
+    });
+  }
+
   async function runLists(subject, signal) {
     let failure = null;
     let inProgress = false;
     for (const list of LIST_TYPES) {
       try {
         const read = await readOneList(subject, list, signal);
+        if (!read.inProgress && await listNotShown(subject, list, read, signal)) {
+          await markNotShown(subject, list);
+          continue;
+        }
         if (read.inProgress) {
           inProgress = true;
           await store.transact(['meta'], ({ meta }) => {

@@ -332,6 +332,16 @@ test('the desktop app gets its own setup steps, worded for the app', () => {
   assert.equal(loginItemTitle('darwin'), 'Open at login');
 });
 
+test('a person whose lists Instagram does not show says so instead of counting zero', () => {
+  const both = personSummary({ status: { followers: { at: 1, whole: false, reason: 'not-shown', count: 0 }, following: { at: 1, whole: false, reason: 'not-shown', count: 0 } } }, { now: 2 });
+  assert.equal(both.countsText, '');
+  assert.match(both.partialNote, /^Instagram doesn't show you their followers or following .*can't track them\.$/);
+  const one = personSummary({ counts: { following: 12 }, status: { followers: { at: 1, whole: false, reason: 'not-shown', count: 0 }, following: { at: 1, whole: true, count: 12 } } }, { now: 2 });
+  assert.equal(one.countsText, '12 following');
+  assert.match(one.partialNote, /their followers .*can't track it\.$/);
+  assert.doesNotMatch(one.partialNote, /partial read/);
+});
+
 test('desktop words never mention Chrome, and sign-in happens in the app\'s Instagram tab', () => {
   assert.equal(hostText('extension'), TEXT);
   for (const platform of ['win32', 'darwin']) {

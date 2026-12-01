@@ -545,8 +545,10 @@ const listTitle = (list) => (list === 'followers' ? 'Followers' : 'Following');
 
 export function personSummary(person, { now = Date.now(), locale = undefined } = {}) {
   const status = person?.status || {};
+  // Lists Instagram does not show you (a private account you don't follow).
+  const notShown = LISTS.filter((list) => status[list]?.reason === 'not-shown');
   // `counts` come from a whole read. Without one, the last read gives a floor.
-  const counts = LISTS.map((list) => {
+  const counts = LISTS.filter((list) => !notShown.includes(list)).map((list) => {
     const whole = person?.counts?.[list];
     if (Number.isFinite(whole)) return `${whole.toLocaleString(locale)} ${listWord(list, whole)}`;
     const read = status[list];
@@ -558,18 +560,24 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
   const readText = times.length
     ? `Read ${formatAgo(Math.max(...times), now)}.${hidden ? ` Instagram hides ${hidden.toLocaleString(locale)} account${hidden === 1 ? '' : 's'} from these lists.` : ''}`
     : '';
-  const partialList = LISTS.find((list) => status[list] && status[list].whole === false);
+  const partialList = LISTS.find((list) => status[list] && status[list].whole === false && !notShown.includes(list));
   const why = partialList ? PARTIAL_WORDS[status[partialList].reason] : '';
   const error = status.error;
   return {
-    countsText: counts.length ? counts.join(' · ') : (error?.text ? '' : 'Waiting for the first read.'),
+    countsText: counts.length ? counts.join(' · ') : (error?.text || notShown.length ? '' : 'Waiting for the first read.'),
     readText,
-    partialNote: partialList
-      ? `${listTitle(partialList)} was a partial read${why ? ` (${why})` : ''}, so nobody is marked as removed from it.`
-      : '',
+    partialNote: [
+      notShown.length ? notShownText(notShown) : '',
+      partialList ? `${listTitle(partialList)} was a partial read${why ? ` (${why})` : ''}, so nobody is marked as removed from it.` : '',
+    ].filter(Boolean).join(' '),
     errorText: error?.text ? `${LISTS.includes(error.list) ? `${listTitle(error.list)}: ` : ''}${error.text} Will retry.` : '',
     unavailableText: status.profile?.exists === false ? 'Instagram says this account is not available.' : '',
   };
+}
+
+export function notShownText(lists) {
+  const which = lists.length === 2 ? 'their followers or following' : `their ${lists[0]}`;
+  return `Instagram doesn't show you ${which} (a private account you don't follow, for example), so Watch can't track ${lists.length === 2 ? 'them' : 'it'}.`;
 }
 
 export function unavailableRows(unavailable, { now = Date.now(), locale = undefined } = {}) {

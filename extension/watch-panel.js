@@ -20,7 +20,9 @@ export function personLine(person, now = Date.now()) {
   const status = person.status || {};
   if (status.error) return `${status.error.text} Retrying soon.`;
   if (status.reading) return `Reading a long list in steps to spare requests (pass ${status.reading.pass}, ${status.reading.seen} accounts so far).`;
-  const reads = ['followers', 'following'].map((list) => status[list]).filter(Boolean);
+  const notShown = ['followers', 'following'].filter((list) => status[list]?.reason === 'not-shown');
+  if (notShown.length === 2) return 'Instagram doesn\'t show you their lists (a private account you don\'t follow, for example).';
+  const reads = ['followers', 'following'].filter((list) => !notShown.includes(list)).map((list) => status[list]).filter(Boolean);
   if (!reads.length) return 'Waiting for the first read.';
   const latest = Math.max(...reads.map((read) => read.at));
   const counts = ['followers', 'following'].map((list) => (status[list] ? `${status[list].count} ${list}` : null)).filter(Boolean).join(' · ');
