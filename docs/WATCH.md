@@ -12,11 +12,11 @@ Watch replaces Friend Watch from 4.6 and 4.7.
 
 ## Where it runs
 
-**Insta Toolbox app.** Watch runs in the desktop app for Windows and macOS. The app checks around the clock from the tray, with or without a browser open. You sign in to Instagram yourself, once, in the app's own Instagram window. You get:
+**Insta Toolbox app.** Watch runs in the desktop app for Windows and macOS. The app checks around the clock from the tray, with or without a browser open. You sign in to Instagram yourself, once, in the app's own Instagram tab. **Pop out** moves that tab into its own window; closing the window brings it back. You get:
 
 - the full dashboard (feed, people, kept messages, log, settings);
 - notifications and an optional daily summary; the window title and the tray show the number of new changes;
-- unsent-DM tracking, which starts after you open your Instagram inbox once in the app's Instagram window.
+- unsent-DM tracking, which starts after you open your Instagram inbox once in the app's Instagram tab.
 
 Setup happens in the app. It asks whether Insta Toolbox should start with Windows (open at login on macOS), in the tray. Closing the window keeps the app running. See [installation](INSTALLATION.md#insta-toolbox-app).
 

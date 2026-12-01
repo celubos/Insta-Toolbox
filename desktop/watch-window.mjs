@@ -1,8 +1,9 @@
 // The desktop Watch windows and the rules for Instagram's session.
 //
-// Instagram window
+// Instagram page (shown in the Watch window's Instagram tab or popped out;
+// see instagram-dock.mjs)
 // - Its own persistent session (`persist:instagram`). You sign in inside the
-//   window yourself; nothing is copied from Chrome and the app never sees or
+//   page yourself; nothing is copied from Chrome and the app never sees or
 //   handles a password.
 // - Navigation stays on https://www.instagram.com (its login and challenge
 //   pages are on that host). Every other link opens in the system browser,
@@ -54,7 +55,7 @@ const isInstagramUrl = (url) => Boolean(url)
   && !url.username
   && !url.password;
 
-// May the Instagram window itself go to `raw`? Only pages on
+// May the Instagram page itself go to `raw`? Only pages on
 // https://www.instagram.com: the home page, and the same host's login
 // (/accounts/...) and challenge (/challenge/...) pages Instagram moves
 // through while you sign in.
@@ -187,38 +188,29 @@ function openExternally(shell, raw) {
   if (target) void shell.openExternal(target);
 }
 
-// `showOnReady: false` opens it hidden (Live Like Me can work in a hidden
-// window; Show Instagram window brings it forward).
-export function createInstagramWindow({
-  BrowserWindow, shell, iconPath, url: startUrl = INSTAGRAM_HOME, hideOnClose = () => false, showOnReady = true,
-}) {
-  const window = new BrowserWindow({
-    width: 1100,
-    height: 900,
-    minWidth: 420,
-    minHeight: 560,
-    show: false,
-    title: 'Instagram - Insta Toolbox',
-    backgroundColor: '#ffffff',
-    icon: iconPath,
-    autoHideMenuBar: true,
-    webPreferences: {
-      partition: INSTAGRAM_PARTITION,
-      contextIsolation: true,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      sandbox: true,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
-      navigateOnDragDrop: false,
-      safeDialogs: true,
-      spellcheck: true,
-    },
-  });
-  const contents = window.webContents;
+// The Instagram page's web preferences: its own persistent session, no
+// preload, sandboxed and context-isolated, Node kept out.
+export const INSTAGRAM_WEB_PREFERENCES = Object.freeze({
+  partition: INSTAGRAM_PARTITION,
+  contextIsolation: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
+  sandbox: true,
+  webSecurity: true,
+  allowRunningInsecureContent: false,
+  webviewTag: false,
+  navigateOnDragDrop: false,
+  safeDialogs: true,
+  spellcheck: true,
+});
+
+// The navigation rules for the Instagram page: it stays on
+// https://www.instagram.com, new windows open in the page itself (Instagram)
+// or in the system browser (anything else, https only), and webviews are
+// refused. `open(url)` loads an Instagram address in the page.
+export function guardInstagramContents(contents, { shell, open }) {
   contents.setWindowOpenHandler(({ url }) => {
-    if (allowInstagramNavigation(url)) setImmediate(() => { if (!window.isDestroyed()) void window.loadURL(url); });
+    if (allowInstagramNavigation(url)) setImmediate(() => open(url));
     else openExternally(shell, url);
     return { action: 'deny' };
   });
@@ -236,16 +228,7 @@ export function createInstagramWindow({
     openExternally(shell, url);
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
-  window.on('close', (event) => {
-    if (!hideOnClose()) return;
-    event.preventDefault();
-    window.hide();
-  });
-  window.once('ready-to-show', () => { if (showOnReady) window.show(); });
-  void window.loadURL(allowInstagramNavigation(startUrl) ? startUrl : INSTAGRAM_HOME).catch(() => {
-    if (showOnReady && !window.isDestroyed() && !window.isVisible()) window.show();
-  });
-  return window;
+  return contents;
 }
 
 export function isHistoryPageUrl(raw) {

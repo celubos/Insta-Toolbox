@@ -581,8 +581,11 @@ function go(section) {
 }
 
 for (const section of M.SECTIONS) tabs[section].addEventListener('click', () => go(section));
-// Live Like Me runs in the desktop app only.
+// Live Like Me and the Instagram tab are in the desktop app only.
 tabs.live.hidden = HOST !== 'desktop';
+tabs.instagram.hidden = HOST !== 'desktop';
+// The app asks for a section (Instagram from the tray, a profile link).
+desktopApi?.onShowSection?.((section) => { if (M.SECTIONS.includes(section)) go(section); });
 
 byId('tabs').addEventListener('keydown', (event) => {
   const visible = M.SECTIONS.map((section) => tabs[section]).filter((tab) => !tab.hidden);
@@ -1430,15 +1433,12 @@ function accountStep(ctx) {
     again.disabled = false;
     after.hidden = Boolean(state.snapshot?.meta.owner);
   });
-  // The extension opens Instagram in a browser tab; the app opens its own
-  // Instagram window, where you sign in.
+  // The extension opens Instagram in a browser tab; the app switches to its
+  // own Instagram tab, where you sign in.
   let open;
   if (HOST === 'desktop') {
     open = el('button', { type: 'button', class: 'btn primary' }, 'Open Instagram');
-    open.addEventListener('click', async () => {
-      const answer = await send('openInstagram');
-      if (!answer.ok) announce(answer.error);
-    });
+    open.addEventListener('click', () => go('instagram'));
   } else {
     open = el('a', { class: 'btn', href: 'https://www.instagram.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Instagram');
   }
@@ -1596,6 +1596,91 @@ function renderSetup(snap, entered) {
   }
 }
 
+// --- Instagram (desktop app) ---
+//
+// The app lays its Instagram page exactly over #ig-frame while this tab is
+// on screen, and keeps it out of sight otherwise. Pop out moves the same page
+// into a window of its own; this tab then offers to bring it back.
+
+const ig = {
+  frame: byId('ig-frame'),
+  away: byId('ig-away'),
+  note: byId('ig-note'),
+  setup: byId('ig-setup'),
+  popout: byId('ig-popout'),
+  nav: ['back', 'forward', 'reload', 'home'].map((action) => ({ action, button: byId(`ig-${action}`) })),
+};
+let igReported = '';
+let igFrameQueued = false;
+
+const igPopped = () => state.snapshot?.hostInfo?.instagram?.mode === 'popped';
+
+// Where the page goes, or null when it should be out of sight.
+function igFrameRect() {
+  if (state.section !== 'instagram' || igPopped() || document.hidden) return null;
+  const top = ig.frame.getBoundingClientRect().top;
+  ig.frame.style.height = `${Math.max(240, Math.floor(window.innerHeight - top))}px`;
+  const rect = ig.frame.getBoundingClientRect();
+  return { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
+}
+
+function reportIgFrame() {
+  if (HOST !== 'desktop' || igFrameQueued) return;
+  igFrameQueued = true;
+  requestAnimationFrame(() => {
+    igFrameQueued = false;
+    const rect = igFrameRect();
+    const key = JSON.stringify(rect);
+    if (key === igReported) return;
+    igReported = key;
+    void send('instagramFrame', { rect }).then((answer) => { if (!answer.ok) igReported = ''; });
+  });
+}
+
+if (HOST === 'desktop') {
+  new ResizeObserver(reportIgFrame).observe(ig.frame);
+  window.addEventListener('resize', reportIgFrame);
+  document.addEventListener('visibilitychange', reportIgFrame);
+}
+
+for (const { action, button } of ig.nav) {
+  button.addEventListener('click', async () => {
+    const answer = await send('instagramNavigate', { action });
+    if (!answer.ok) announce(answer.error);
+  });
+}
+ig.popout.addEventListener('click', async () => {
+  const answer = await send('instagramPopOut');
+  if (!answer.ok) announce(answer.error);
+  await refresh();
+});
+byId('ig-show').addEventListener('click', async () => {
+  const answer = await send('instagramPopOut');
+  if (!answer.ok) announce(answer.error);
+});
+byId('ig-dock').addEventListener('click', async () => {
+  const answer = await send('instagramDock');
+  announce(answer.ok ? 'Instagram is back in this tab.' : answer.error);
+  await refresh();
+});
+ig.setup.addEventListener('click', () => go('setup'));
+
+function renderInstagram(snap) {
+  const popped = igPopped();
+  ig.away.hidden = !popped;
+  ig.popout.hidden = popped;
+  for (const { button } of ig.nav) button.disabled = popped;
+  ig.setup.hidden = snap.meta.setupDone === true;
+  const owner = snap.meta.owner;
+  let note = '';
+  if (!snap.meta.setupDone) {
+    note = owner?.username ? `Signed in as @${owner.username}. Go back to setup to continue.`
+      : 'Sign in below. Instagram may ask for a code the first time.';
+  }
+  if (ig.note.textContent !== note) ig.note.textContent = note;
+  reportIgFrame();
+}
+
 // --- Render ---
 
 function render({ fromHash = false } = {}) {
@@ -1612,7 +1697,10 @@ function render({ fromHash = false } = {}) {
   else if (section === 'kept') renderKept(snap);
   else if (section === 'log') renderLog(snap);
   else if (section === 'live') renderLive();
+  else if (section === 'instagram') renderInstagram(snap);
   else if (section === 'settings') renderSettings();
+  document.body.classList.toggle('is-instagram', section === 'instagram');
+  if (section !== 'instagram') reportIgFrame();
   if (entered && fromHash && !document.activeElement?.matches?.('[role="tab"]')) focusSectionHeading(section);
 }
 

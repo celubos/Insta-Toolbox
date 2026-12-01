@@ -4,7 +4,7 @@
 // - The planner (extension/live/planner.js) decides every step: follow,
 //   unfollow, like, rest or break. This runner owns the clock, the storage
 //   and the waits, and hands clicks to the executor (live-executor.mjs, the
-//   Instagram window).
+//   Instagram page).
 // - Settings are kept once for the app; records and the log are kept per
 //   signed-in account ID (Watch's owner), in the app's JSON store.
 // - Candidates come from live-candidates.mjs through Watch's Instagram
@@ -15,7 +15,7 @@
 // - Dry run plans and logs every step without calling the executor, with
 //   waits of 3 seconds at most.
 // - A block stops the routine (for 24 hours), a challenge or sign-out
-//   pauses it and brings the Instagram window forward; each tells you with
+//   pauses it and brings Instagram forward; each tells you with
 //   a notification.
 
 import { describeError, asWatchError } from '../extension/watch/errors.js';
@@ -44,7 +44,7 @@ export const FOLLOWERS_FRESH_MS = DAY;
 export const MAX_SKIP_STREAK = 5;
 const SLEEP_CHUNK_MS = 30 * MINUTE;
 const NO_ENGAGE = Object.freeze({ feedLikes: false, storyViews: false });
-const NO_ACCOUNT = 'Watch has not confirmed your Instagram account yet. Sign in in the Instagram window and finish setting up Watch.';
+const NO_ACCOUNT = 'Watch has not confirmed your Instagram account yet. Sign in in the app\'s Instagram tab and finish setting up Watch.';
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -369,7 +369,7 @@ export function createLiveLikeMe({
         }
         result = { ok: false, kind: 'failed', reason: String(error?.message || error).slice(0, 200) };
       }
-      if (!result || typeof result !== 'object') result = { ok: false, kind: 'failed', reason: 'No answer from the Instagram window.' };
+      if (!result || typeof result !== 'object') result = { ok: false, kind: 'failed', reason: 'No answer from the Instagram page.' };
     }
     if (account?.id !== accountId) return null;
     if (step.kind === 'follow') source.consume(step);

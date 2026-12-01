@@ -833,6 +833,58 @@ main:focus { outline: none; }
 .is-setup .tabs-wrap,
 .is-setup #check-now { display: none; }
 
+/* --- Instagram (desktop app) ---
+   The app lays the Instagram page over .ig-frame, so this section runs edge
+   to edge and the page never scrolls under it. */
+
+body.is-instagram { overflow: hidden; }
+body.is-instagram main { max-width: none; padding: 0; }
+.ig-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-1) var(--gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.ig-nav { display: flex; gap: var(--space-1); }
+.icon-btn { width: var(--target); padding: 0; }
+.icon-btn svg, #ig-popout svg { flex: none; }
+.ig-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ig-actions { display: flex; flex: none; gap: var(--space-2); margin-left: auto; }
+.ig-frame {
+  position: relative;
+  height: 70vh;
+  background: var(--surface-sunken);
+}
+.ig-away {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--gutter);
+  text-align: center;
+}
+.ig-away[hidden] { display: none; }
+.ig-away-title { font-size: 17px; font-weight: 650; }
+.ig-away-actions { justify-content: center; margin-top: var(--space-2); }
+@media (max-width: 640px) {
+  .ig-note { display: none; }
+  #ig-popout span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #ig-popout { width: var(--target); padding: 0; }
+}
+
 .wizard-quick {
   width: 100%;
   margin-top: var(--space-2);

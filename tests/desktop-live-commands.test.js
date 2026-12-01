@@ -8,7 +8,6 @@ import { WatchError } from '../extension/watch/errors.js';
 import {
   DASHBOARD_COMMANDS, LIVE_DASHBOARD_COMMANDS, createDashboardCommands, handleDashboardMessage,
 } from '../desktop/watch-dashboard.mjs';
-import { createInstagramWindow } from '../desktop/watch-window.mjs';
 
 const repoFile = (name) => new URL(`../${name}`, import.meta.url);
 
@@ -213,30 +212,4 @@ test('page scripting lives only in the executor; the main window and the Instagr
   assert.match(wiring, /import\('\.\/live-like-me\.mjs'\)/, 'Live Like Me loads on demand, so a failure there cannot stop Watch');
   assert.match(wiring, /client: created\.client/, 'one Instagram client, one request budget');
   assert.match(wiring, /live,\n {6}\}\);/);
-});
-
-test('the Instagram window can open hidden for Live Like Me, and keeps its rules', () => {
-  class FakeBrowserWindow {
-    constructor(options) {
-      this.options = options;
-      this.events = {};
-      this.shown = 0;
-      this.webContents = { on: () => {}, setWindowOpenHandler: () => {} };
-    }
-    on(name, handler) { this.events[name] = handler; }
-    once(name, handler) { this.events[name] = handler; }
-    loadURL() { return Promise.resolve(); }
-    isDestroyed() { return false; }
-    isVisible() { return false; }
-    show() { this.shown += 1; }
-  }
-  const hidden = createInstagramWindow({ BrowserWindow: FakeBrowserWindow, shell: {}, showOnReady: false });
-  hidden.events['ready-to-show']();
-  assert.equal(hidden.shown, 0);
-  assert.equal(hidden.options.webPreferences.sandbox, true);
-  assert.equal(hidden.options.webPreferences.contextIsolation, true);
-  assert.equal('preload' in hidden.options.webPreferences, false);
-  const shown = createInstagramWindow({ BrowserWindow: FakeBrowserWindow, shell: {} });
-  shown.events['ready-to-show']();
-  assert.equal(shown.shown, 1);
 });

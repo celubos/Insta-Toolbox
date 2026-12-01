@@ -108,7 +108,7 @@ Match the printed hash to the file's entry in `SHA256SUMS.txt`.
 
 ## Data and permissions
 
-Insta Toolbox is local-first. It does not ask for an Instagram password, read cookies directly, send analytics, or use a remote control service. The overlay uses the Instagram session already active in the tab. The app uses its own Instagram window, where you sign in yourself; it does not handle your password. Required host access is limited to Instagram. Pairing requests optional access only to the exact workspace origin you approve.
+Insta Toolbox is local-first. It does not ask for an Instagram password, read cookies directly, send analytics, or use a remote control service. The overlay uses the Instagram session already active in the tab. The app uses its own Instagram tab, where you sign in yourself; it does not handle your password. Required host access is limited to Instagram. Pairing requests optional access only to the exact workspace origin you approve.
 
 Instagram utilities that run locally in your browser. Check mutuals, review follow or unfollow targets, and unsend your own messages from the conversation you have open.
 

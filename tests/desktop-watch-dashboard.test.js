@@ -73,7 +73,8 @@ test('every command the dashboard sends is handled by the app', async (t) => {
   assert.deepEqual(Object.keys(commands).sort(), [...DASHBOARD_COMMANDS].sort());
   // Parity with the extension worker for everything the page uses.
   const host = createWatchHost({ chrome: { storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } }, runtime: {} }, fetchImpl: async () => null });
-  for (const name of sent.filter((command) => command !== 'installUpdate' && command !== 'openInstagram')) {
+  const appOnly = new Set(['installUpdate', 'openInstagram', 'instagramFrame', 'instagramPopOut', 'instagramDock', 'instagramNavigate']);
+  for (const name of sent.filter((command) => !appOnly.has(command))) {
     assert.equal(typeof host.commands[name], 'function', `the extension also handles ${name}`);
   }
 });
@@ -104,7 +105,7 @@ test('the desktop snapshot is the shared snapshot plus the app\'s facts', async 
   const snapshot = await buildDashboardSnapshot({ service, platform: 'win32', openAtLogin: true, update });
   assert.deepEqual(Object.keys(snapshot).sort(), [...Object.keys(shared), 'paused', 'permissions', 'update', 'host', 'hostInfo'].sort());
   assert.equal(snapshot.host, 'desktop');
-  assert.deepEqual(snapshot.hostInfo, { kind: 'desktop', platform: 'win32' });
+  assert.deepEqual(snapshot.hostInfo, { kind: 'desktop', platform: 'win32', instagram: { mode: 'docked' } });
   assert.deepEqual(snapshot.permissions, { background: true, nativeMessaging: false, media: true });
   assert.deepEqual(snapshot.permissions, DESKTOP_PERMISSIONS);
   assert.deepEqual(snapshot.update, update);
@@ -241,7 +242,7 @@ test('the tray menu: Watch, Instagram, checks, Start with Windows, the classic w
   const template = trayTemplate({ platform: 'win32', running: true, paused: false, openAtLogin: true, actions });
   const items = template.filter((item) => item.type !== 'separator');
   assert.deepEqual(items.map((item) => item.label), [
-    'Open Watch', 'Instagram window', 'Check now', 'Pause Watch', 'Start with Windows', 'Classic workspace', 'Quit Insta Toolbox',
+    'Open Watch', 'Instagram', 'Check now', 'Pause Watch', 'Start with Windows', 'Classic workspace', 'Quit Insta Toolbox',
   ]);
   const login = items.find((item) => item.id === 'open-at-login');
   assert.equal(login.type, 'checkbox');
@@ -363,7 +364,7 @@ test('the Watch preload exposes only a chrome-like bridge to the main process', 
   assert.deepEqual(Object.keys(exposed), ['instaToolboxDesktop']);
   const api = exposed.instaToolboxDesktop;
   assert.equal(api.kind, 'desktop');
-  assert.deepEqual(Object.keys(api).sort(), ['kind', 'runtime', 'storage']);
+  assert.deepEqual(Object.keys(api).sort(), ['kind', 'onShowSection', 'runtime', 'storage']);
   assert.deepEqual(await api.runtime.sendMessage({ type: 'watch:command', command: 'snapshot', args: { a: 1 }, extra: 'x' }), { ok: true, value: 1 });
   assert.deepEqual(invoked, [[MESSAGE_CHANNEL, { type: 'watch:command', command: 'snapshot', args: { a: 1 } }]]);
   assert.deepEqual(await api.runtime.sendMessage({ type: 'toolbox:open-tab', url: 'https://example.com/' }), { ok: false, error: 'Unknown message.' });

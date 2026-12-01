@@ -31,6 +31,7 @@
         <button type="button" role="tab" class="tab" id="tab-kept" data-section="kept" aria-controls="panel-kept" aria-selected="false" tabindex="-1">Kept</button>
         <button type="button" role="tab" class="tab" id="tab-log" data-section="log" aria-controls="panel-log" aria-selected="false" tabindex="-1">Log</button>
         <button type="button" role="tab" class="tab" id="tab-live" data-section="live" aria-controls="panel-live" aria-selected="false" tabindex="-1" hidden>Live Like Me</button>
+        <button type="button" role="tab" class="tab" id="tab-instagram" data-section="instagram" aria-controls="panel-instagram" aria-selected="false" tabindex="-1" hidden>Instagram</button>
         <button type="button" role="tab" class="tab" id="tab-settings" data-section="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
       </div>
     </nav>
@@ -135,10 +136,37 @@
         <p class="muted small" id="live-summary"></p>
         <div class="live-run-foot">
           <div id="live-dry-run"></div>
-          <button type="button" class="btn" id="live-window">Show Instagram window</button>
+          <button type="button" class="btn" id="live-window">Show Instagram</button>
         </div>
       </section>
       <div class="settings live-settings" id="live-body"></div>
+    </section>
+
+    <section class="panel panel-instagram" id="panel-instagram" role="tabpanel" aria-labelledby="tab-instagram" hidden>
+      <h2 class="panel-title visually-hidden" tabindex="-1">Instagram</h2>
+      <div class="ig-bar">
+        <div class="ig-nav" role="group" aria-label="Instagram page">
+          <button type="button" class="btn btn-quiet icon-btn" id="ig-back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="btn btn-quiet icon-btn" id="ig-forward" aria-label="Forward" title="Forward"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="btn btn-quiet icon-btn" id="ig-reload" aria-label="Reload" title="Reload"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="btn btn-quiet icon-btn" id="ig-home" aria-label="Instagram home" title="Instagram home"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M4 11l8-7 8 7M6 10v10h4v-6h4v6h4V10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+        <p class="ig-note" id="ig-note"></p>
+        <div class="ig-actions">
+          <button type="button" class="btn" id="ig-popout"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Pop out</span></button>
+          <button type="button" class="btn primary" id="ig-setup" hidden>Back to setup</button>
+        </div>
+      </div>
+      <div class="ig-frame" id="ig-frame">
+        <div class="ig-away" id="ig-away" hidden>
+          <p class="ig-away-title">Instagram is open in its own window.</p>
+          <p class="muted">Close that window, or bring it back, to see it here again.</p>
+          <div class="button-row ig-away-actions">
+            <button type="button" class="btn primary" id="ig-show">Show the window</button>
+            <button type="button" class="btn" id="ig-dock">Bring it back here</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>

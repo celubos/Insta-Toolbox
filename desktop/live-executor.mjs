@@ -1,4 +1,4 @@
-// Live Like Me (app): the click layer, run in the app's Instagram window.
+// Live Like Me (app): the click layer, run in the app's Instagram page.
 //
 // - The main process navigates: webContents.loadURL to the profile
 //   (https://www.instagram.com/<username>/) or the post (/p/<shortcode>/),
@@ -47,9 +47,9 @@ export function pageProblemForUrl(raw) {
   try {
     url = new URL(String(raw));
   } catch {
-    return { kind: 'failed', reason: 'The Instagram window has no page.' };
+    return { kind: 'failed', reason: 'The Instagram tab has no page.' };
   }
-  if (url.origin !== 'https://www.instagram.com') return { kind: 'failed', reason: 'The Instagram window left Instagram.' };
+  if (url.origin !== 'https://www.instagram.com') return { kind: 'failed', reason: 'The Instagram tab left Instagram.' };
   const path = url.pathname.toLowerCase();
   if (/^\/(?:challenge|auth_platform|accounts\/suspended|accounts\/disabled)(?:\/|$)/.test(path)) {
     return { kind: 'challenge', reason: 'Instagram asked you to confirm your account.' };
@@ -70,7 +70,7 @@ function withTimeout(promise, ms, message) {
 // null when the routine may act, or a problem in the executor's words. A rate
 // limit or a used-up hourly budget is thrown, so the routine waits with Watch.
 export function accountCheckFor({ client, store }) {
-  const otherAccount = { kind: 'signed-out', reason: 'A different account is signed in to the Instagram window.' };
+  const otherAccount = { kind: 'signed-out', reason: 'A different account is signed in to the Instagram tab.' };
   return async () => {
     try {
       const owner = String((await store.read('meta'))?.owner?.id || '');
@@ -78,7 +78,7 @@ export function accountCheckFor({ client, store }) {
       return !owner || current?.viewerId === owner ? null : otherAccount;
     } catch (error) {
       const failed = asWatchError(error);
-      if (failed.kind === 'signed-out') return { kind: 'signed-out', reason: 'The Instagram window is signed out.' };
+      if (failed.kind === 'signed-out') return { kind: 'signed-out', reason: 'The Instagram tab is signed out.' };
       if (failed.kind === 'account-changed') return otherAccount;
       if (failed.kind === 'challenge') return { kind: 'challenge', reason: 'Instagram asked you to confirm your account.' };
       throw failed;
@@ -89,7 +89,7 @@ export function accountCheckFor({ client, store }) {
 export function createLiveExecutor({
   // Returns the Instagram BrowserWindow, creating it (hidden) when needed.
   getWindow,
-  // Brings the Instagram window forward.
+  // Brings Instagram forward (its tab, or its pop-out window).
   showWindow = () => {},
   // () => null when the signed-in account is the one Live Like Me works for,
   // or { kind, reason } when it is not (see accountCheckFor).
@@ -104,7 +104,7 @@ export function createLiveExecutor({
 
   function contents() {
     const window = getWindow();
-    if (!window || window.isDestroyed?.()) throw new Error('The Instagram window is not open.');
+    if (!window || window.isDestroyed?.()) throw new Error('The Instagram page is not open.');
     return window.webContents;
   }
 

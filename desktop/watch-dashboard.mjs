@@ -30,11 +30,13 @@ export const DESKTOP_PERMISSIONS = Object.freeze({ background: true, nativeMessa
 export const LIVE_DASHBOARD_COMMANDS = Object.freeze([
   'liveSnapshot', 'liveStart', 'liveStop', 'liveResume', 'liveUpdateSettings', 'liveShowWindow', 'liveExportLog',
 ]);
+// The Instagram tab's commands (desktop only).
+export const INSTAGRAM_DASHBOARD_COMMANDS = Object.freeze(['instagramFrame', 'instagramPopOut', 'instagramDock', 'instagramNavigate']);
 // Every command the dashboard sends, plus the app's own.
 export const DASHBOARD_COMMANDS = Object.freeze([
   'snapshot', 'checkNow', 'addPerson', 'removePerson', 'updateSettings', 'completeSetup', 'markSeen',
   'import47', 'exportAll', 'clearAll', 'estimateCycle', 'testSound', 'keptMedia', 'checkForUpdate',
-  'installUpdate', 'openInstagram', 'pause', 'resume', ...LIVE_DASHBOARD_COMMANDS,
+  'installUpdate', 'openInstagram', 'pause', 'resume', ...LIVE_DASHBOARD_COMMANDS, ...INSTAGRAM_DASHBOARD_COMMANDS,
 ]);
 const EXPORT_DOCS = Object.freeze(['meta', 'lists', 'events', 'dm', 'stories', 'profiles']);
 const NO_UPDATE = Object.freeze({ version: '', latest: '', available: false, ready: false, download: null });
@@ -90,7 +92,7 @@ export function splitSettingsPatch(patch) {
 }
 
 // The extension's snapshot, from the shared builder, with the app's own facts.
-export async function buildDashboardSnapshot({ service, platform, openAtLogin = false, update = null }) {
+export async function buildDashboardSnapshot({ service, platform, openAtLogin = false, update = null, instagram = null }) {
   const snapshot = await service.run('snapshot');
   snapshot.meta.settings = {
     ...snapshot.meta.settings,
@@ -103,7 +105,12 @@ export async function buildDashboardSnapshot({ service, platform, openAtLogin = 
     permissions: { ...DESKTOP_PERMISSIONS },
     update: { ...NO_UPDATE, ...(update || {}) },
     host: 'desktop',
-    hostInfo: { kind: 'desktop', platform: String(platform || '') },
+    hostInfo: {
+      kind: 'desktop',
+      platform: String(platform || ''),
+      // Where the Instagram page is: in its tab, or popped out.
+      instagram: { mode: instagram?.mode === 'popped' ? 'popped' : 'docked' },
+    },
   };
 }
 
@@ -119,8 +126,14 @@ export function createDashboardCommands({
   media = null,
   // The Live Like Me runner (live-like-me.mjs), when it runs.
   live = null,
+  // The Instagram page's dock (instagram-dock.mjs).
+  instagram = null,
 }) {
   const store = service.store;
+  const requireInstagram = () => {
+    if (!instagram) throw new Error('Instagram is not available. Restart Insta Toolbox.');
+    return instagram;
+  };
   const requireLive = () => {
     if (!live) throw new Error('Live Like Me is not running in this app. Restart Insta Toolbox.');
     return live;
@@ -131,6 +144,7 @@ export function createDashboardCommands({
       platform,
       openAtLogin: await readOpenAtLogin(),
       update: updater?.snapshot() ?? null,
+      instagram: instagram?.state() ?? null,
     }),
     checkNow: () => service.run('checkNow'),
     addPerson: (args) => service.run('addPerson', args),
@@ -196,6 +210,10 @@ export function createDashboardCommands({
     liveUpdateSettings: ({ patch }) => requireLive().updateSettings(isPlainObject(patch) ? patch : {}),
     liveShowWindow: async () => requireLive().showWindow(),
     liveExportLog: async () => requireLive().exportLog(),
+    instagramFrame: async ({ rect }) => (instagram ? instagram.setFrame(rect ?? null) : { mode: 'docked' }),
+    instagramPopOut: async () => requireInstagram().popOut(),
+    instagramDock: async () => requireInstagram().dockBack(),
+    instagramNavigate: async ({ action }) => requireInstagram().navigate(String(action || '')),
   };
   return Object.freeze({
     commands,
@@ -223,7 +241,7 @@ export function trayTemplate({ platform, running = false, paused = false, openAt
   const call = (name) => (item) => { void Promise.resolve(actions[name]?.(item)).catch(() => {}); };
   return [
     { id: 'open-watch', label: 'Open Watch', click: call('openWatch') },
-    { id: 'instagram', label: 'Instagram window', click: call('openInstagram') },
+    { id: 'instagram', label: 'Instagram', click: call('openInstagram') },
     { type: 'separator' },
     { id: 'check-now', label: 'Check now', enabled: running, click: call('checkNow') },
     { id: 'pause', label: paused ? 'Resume Watch' : 'Pause Watch', enabled: running, click: call(paused ? 'resume' : 'pause') },
@@ -243,6 +261,7 @@ export function createWatchWindow({
   backgroundColor = '#f6f6f7',
   openInstagramUrl = () => {},
   hideOnClose = () => false,
+  showOnReady = true,
   load = null,
 }) {
   const window = new BrowserWindow({
@@ -283,7 +302,7 @@ export function createWatchWindow({
     event.preventDefault();
     window.hide();
   });
-  window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show(); });
+  window.once('ready-to-show', () => { if (showOnReady && !window.isDestroyed()) window.show(); });
   const loading = load ? Promise.resolve().then(() => load(window)) : window.loadURL(WATCH_PAGE_URL);
   void loading.catch(() => {
     if (!window.isDestroyed() && !window.isVisible()) window.show();

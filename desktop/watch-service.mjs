@@ -1,7 +1,7 @@
 // Watch in the desktop app's main process.
 //
 // The same engine the Chrome extension hosts, with desktop pieces:
-// - requests go through the Instagram window's session (its sign-in), via
+// - requests go through the Instagram page's session (its sign-in), via
 //   Electron's session.fetch;
 // - the store is JSON files in <userData>/watch-desktop, written atomically;
 // - a timer runs a check every minute while the app runs;

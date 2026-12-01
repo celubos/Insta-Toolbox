@@ -312,7 +312,7 @@ function showProductionWindow() {
   return mainWindow;
 }
 
-// Watch, the Instagram window, the tray and updates live in their own
+// Watch, its Instagram tab, the tray and updates live in their own
 // modules with their own window rules; a failure there never blocks the app.
 async function installWatchDesktopSafely() {
   try {

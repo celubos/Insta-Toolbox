@@ -322,7 +322,7 @@ test('the desktop app gets its own setup steps, worded for the app', () => {
   assert.deepEqual(windows.map((step) => step.id), ['account', 'people', 'track', 'keep', 'alerts', 'retention', 'cadence', 'background', 'import']);
   assert.equal(windows.find((step) => step.id === 'background').title, 'Start with Windows');
   assert.equal(wizardStepsFor('desktop', 'darwin').find((step) => step.id === 'background').title, 'Open at login');
-  assert.match(windows[0].intro, /the app's Instagram window/);
+  assert.match(windows[0].intro, /the app's Instagram tab/);
   for (const step of windows) {
     assert.doesNotMatch(`${step.title} ${step.intro}`, CHROME_WORDS, step.id);
   }
@@ -332,12 +332,12 @@ test('the desktop app gets its own setup steps, worded for the app', () => {
   assert.equal(loginItemTitle('darwin'), 'Open at login');
 });
 
-test('desktop words never mention Chrome, and sign-in happens in the app\'s window', () => {
+test('desktop words never mention Chrome, and sign-in happens in the app\'s Instagram tab', () => {
   assert.equal(hostText('extension'), TEXT);
   for (const platform of ['win32', 'darwin']) {
     const words = hostText('desktop', platform);
     for (const [key, value] of Object.entries(words)) assert.doesNotMatch(value, CHROME_WORDS, `${platform} ${key}`);
-    assert.equal(words.noOwner, 'Sign in to Instagram in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.');
+    assert.equal(words.noOwner, 'Sign in to Instagram in the app\'s Instagram tab. Instagram may treat this as a new device and email you or ask for a code once.');
     assert.equal('desktopNeedsApp' in words, false, 'the mirror does not exist in the app');
     const background = backgroundSetting('desktop', platform);
     const update = updateSetting('desktop', platform);
@@ -413,7 +413,7 @@ test('the page picks its host from the desktop preload and keeps the extension p
   assert.match(page, /globalThis\.instaToolboxDesktop\?\.kind === 'desktop' \? globalThis\.instaToolboxDesktop : null/);
   assert.match(page, /const chromeApi = desktopApi \?\? globalThis\.chrome;/);
   assert.doesNotMatch(page, /M\.WIZARD_STEPS/, 'the wizard follows the host\'s steps');
-  assert.match(page, /send\('openInstagram'\)/);
+  assert.match(page, /open\.addEventListener\('click', \(\) => go\('instagram'\)\)/, 'setup opens the app\'s Instagram tab');
   assert.match(page, /send\('installUpdate'\)/);
   const html = await readFile(new URL('../browser-extension/dashboard.html', import.meta.url), 'utf8');
   assert.match(html, /id="update-restart"[^>]*hidden>Restart now</);
@@ -456,7 +456,7 @@ function liveSnapshot(overrides = {}) {
 
 test('Live Like Me is a desktop-only section', () => {
   assert.ok(SECTIONS.includes('live'));
-  assert.deepEqual(DESKTOP_SECTIONS, ['live']);
+  assert.deepEqual(DESKTOP_SECTIONS, ['live', 'instagram']);
   assert.equal(sectionFromHash('#live', true, 'desktop'), 'live');
   assert.equal(sectionFromHash('#live', true), 'feed', 'the extension has no Live Like Me section');
   assert.equal(sectionFromHash('#live', false, 'extension'), 'setup');
@@ -473,7 +473,7 @@ test('Live Like Me: the main button, status line and problems', () => {
   });
   const problems = ['The hourly limit (5) is too low for 150 a day. Raise it to at least 10.', 'Active hours must end after they start.',
     'Followers: the minimum is above the maximum.', 'Add at least one source account to follow from (five or more works best).',
-    'Watch has not confirmed your Instagram account yet. Sign in in the Instagram window and finish setting up Watch.'];
+    'Watch has not confirmed your Instagram account yet. Sign in in the app\'s Instagram tab and finish setting up Watch.'];
   const blocked = liveSnapshot({ problems });
   assert.equal(liveControls(blocked).primary.disabled, true, 'problems block Start');
   assert.deepEqual(liveProblems(blocked, 'limits'), [problems[0]]);

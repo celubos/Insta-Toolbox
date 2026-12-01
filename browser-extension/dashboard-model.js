@@ -4,9 +4,9 @@
 
 const MINUTE = 60_000;
 
-export const SECTIONS = Object.freeze(['setup', 'feed', 'people', 'kept', 'log', 'live', 'settings']);
+export const SECTIONS = Object.freeze(['setup', 'feed', 'people', 'kept', 'log', 'live', 'instagram', 'settings']);
 // Sections only the desktop app has.
-export const DESKTOP_SECTIONS = Object.freeze(['live']);
+export const DESKTOP_SECTIONS = Object.freeze(['live', 'instagram']);
 
 // --- Settings vocabulary (mirrors extension/watch/scheduler.js and engine.js) ---
 
@@ -83,7 +83,7 @@ export const WIZARD_STEPS = Object.freeze([
 //
 // The desktop app loads this same page in its Watch window. Its steps and
 // words differ where the extension talks about Chrome: setup signs in
-// through the app's own Instagram window, "After Chrome closes" becomes
+// through the app's own Instagram tab, "After Chrome closes" becomes
 // Start with Windows (Open at login on macOS), the desktop mirror step is
 // gone, and updates install themselves.
 
@@ -108,7 +108,7 @@ export function wizardStepsFor(kind = 'extension', platform = '') {
   if (hostKind(kind) !== 'desktop') return WIZARD_STEPS;
   return Object.freeze(WIZARD_STEPS.filter((step) => step.id !== 'desktop').map((step) => {
     if (step.id === 'account') {
-      return Object.freeze({ ...step, intro: 'Watch reads Instagram as the account signed in to the app\'s Instagram window.' });
+      return Object.freeze({ ...step, intro: 'Watch reads Instagram as the account signed in to the app\'s Instagram tab.' });
     }
     if (step.id === 'background') {
       return Object.freeze({
@@ -128,8 +128,8 @@ export function hostText(kind = 'extension', platform = '') {
   const { desktopDenied: _denied, desktopNeedsApp: _needsApp, ...shared } = TEXT;
   return Object.freeze({
     ...shared,
-    noOwner: 'Sign in to Instagram in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.',
-    dmNotReady: 'DM tracking starts after you open your Instagram inbox once in the Instagram window.',
+    noOwner: 'Sign in to Instagram in the app\'s Instagram tab. Instagram may treat this as a new device and email you or ask for a code once.',
+    dmNotReady: 'DM tracking starts after you open your Instagram inbox once in the Instagram tab.',
     mediaDenied: 'Photos from Instagram could not be saved, so Watch keeps text only.',
     backgroundDenied: `Insta Toolbox could not turn on ${loginItemTitle(platform)}.`,
     backgroundHint: desktopBackgroundHint(platform),
@@ -910,7 +910,7 @@ export const HOURS = Object.freeze(Array.from({ length: 24 }, (_, hour) => hour)
 // shows; the page never imports the planner, so the extension keeps working.
 
 export const LIVE_TEXT = Object.freeze({
-  intro: 'Follows people who follow accounts you choose, likes a few of their recent posts, and later unfollows the ones who did not follow back. It works at a human pace, within your limits, in the app\'s Instagram window.',
+  intro: 'Follows people who follow accounts you choose, likes a few of their recent posts, and later unfollows the ones who did not follow back. It works at a human pace, within your limits, in the app\'s Instagram tab.',
   safety: 'It never types your password and never unfollows anyone you followed yourself. A block from Instagram stops it for a day; a sign-in check pauses it until you choose Resume.',
   dryRunHint: 'Plans and logs every step without clicking anything, with short waits, so you can check who it would follow first.',
   sourcesHint: 'Accounts whose followers fit your audience. Live Like Me follows some of their followers, a few from one source, then the next.',

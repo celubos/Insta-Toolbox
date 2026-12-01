@@ -343,9 +343,9 @@ Instagram rejects GraphQL that does not look like its own page. One declarativeN
 
 ### The desktop app
 
-The app runs the same engine, client and allowlist in its main process, on the session of its own Instagram window.
+The app runs the same engine, client and allowlist in its main process, on the session of its own Instagram page.
 
-- **Instagram window.** It has its own persistent session (`persist:instagram`). The user signs in inside the window; nothing is copied from Chrome, and the app does not handle a password. Navigation stays on `https://www.instagram.com`; other `https` links open in the system browser. Every permission request is denied, downloads are refused, no preload runs in the page, and Node stays out of the renderer.
+- **Instagram page.** It shows in the app window's Instagram tab, or in a window of its own after Pop out. It has its own persistent session (`persist:instagram`). The user signs in inside the page; nothing is copied from Chrome, and the app does not handle a password. Navigation stays on `https://www.instagram.com`; other `https` links open in the system browser. Every permission request is denied, downloads are refused, no preload runs in the page, and Node stays out of the renderer.
 - **Headers.** Requests Watch starts carry a private tag header, a random value made at startup. For those requests alone, and only for `/api/graphql`, the session's header hook removes the tag and sets `Origin`, `Referer` and `Sec-Fetch-Site`. The page's own requests pass through untouched.
 - **Query IDs.** When Instagram's page asks for the DM inbox or a DM thread, the request hook copies the query name, its `doc_id` and its variables from the request body. Nothing else in the body is kept, and the page's requests are never changed or delayed.
 - **Watch window.** The dashboard loads from the app protocol with a narrow preload. IPC is accepted only from that window.
@@ -354,7 +354,7 @@ The app runs the same engine, client and allowlist in its main process, on the s
 
 ### Live Like Me in the app
 
-Live Like Me acts on Instagram, so it runs only when the user starts it, in the app's Instagram window, as the signed-in account.
+Live Like Me acts on Instagram, so it runs only when the user starts it, in the app's Instagram page, as the signed-in account.
 
 - **Account.** Before each action, Watch's home-page read (cached for 20 minutes) confirms the signed-in account. A sign-out or a different account pauses the routine. No cookie, token or header is read.
 - **Clicks.** Each action loads one profile or post, then runs one script in an isolated world, never the page's main world. The script finds one control by its exact label, in the profile header or among the post's full-size controls. It clicks once and confirms the change. It never types and sends no request of its own.

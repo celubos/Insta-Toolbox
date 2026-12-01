@@ -68,7 +68,7 @@ Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**
    - **Windows:** the installer is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**. It installs for your Windows account with no further questions and opens the app.
    - **macOS:** open the DMG, drag Insta Toolbox to Applications, then control-click it and choose **Open** the first time.
 3. The app opens on Watch setup:
-   - Choose **Open Instagram** and sign in, in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.
+   - Choose **Open Instagram** and sign in on the app's Instagram tab. Instagram may treat this as a new device and email you or ask for a code once. **Pop out** on that tab moves Instagram into its own window; closing it brings it back.
    - Pick the people to watch.
    - Choose **Finish now with the recommended settings**, or step through the rest.
    - Setup also asks whether Insta Toolbox should start with Windows (or open at login on macOS), in the tray.

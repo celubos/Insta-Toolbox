@@ -34,7 +34,7 @@ are preserved.
 - **A rebuilt engine:** whole lists only, accounts Instagram hides counted,
   long lists read in steps, resumable reads, an hourly request budget and
   back-off.
-- **The Insta Toolbox app:** setup in the app, its own Instagram window, the
+- **The Insta Toolbox app:** setup in the app, its own Instagram tab, the
   tray, Start with Windows (on by default), and updates from GitHub releases.
   On macOS it links to the download instead.
 - **Live Like Me in the app:** follows, likes and unfollows within hourly and

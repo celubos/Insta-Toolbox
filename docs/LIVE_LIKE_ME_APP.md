@@ -65,13 +65,13 @@ The per-hour limit must allow the daily one: hourly × 16 has to be at least dai
 ## Safety
 
 - **An action block** ("Action blocked", "Try again later", feedback required) **stops the routine** for 24 hours. It shows a notification and logs the reason. **Instead** of carrying on to the next person.
-- **A challenge**, sign-in check or "confirm it's you" **pauses** the routine and brings the Instagram window forward with a notification, so you can deal with it. The routine resumes only when you choose Resume.
+- **A challenge**, sign-in check or "confirm it's you" **pauses** the routine and brings Instagram forward with a notification, so you can deal with it. The routine resumes only when you choose Resume.
 - **A follow or like that does not change the button** is recorded as failed. The routine waits 1 to 2 minutes. **Three failures in a row stop it.**
 - **Reads** (followers of sources, profile counts) use the same allowlisted requests and hourly request budget as Watch. A rate-limit answer pauses both.
 - **Dry run** plans and logs every action without clicking anything, with short waits, so you can check targets and pace first.
 - **Language:** it never changes your Instagram language. Buttons are recognised through the same localised label tables the toolbox already uses, and every click is verified by the state change that follows. **Instead** of English-only button text.
-- **Sign-in:** it never types your password. You sign in yourself in the app's Instagram window, which keeps its own session in the app.
-- **Browser details:** no random user agent, no debugging port, and no remote module. The Instagram window is sandboxed and context-isolated.
+- **Sign-in:** it never types your password. You sign in yourself in the app's Instagram tab, which keeps its own session in the app.
+- **Browser details:** no random user agent, no debugging port, and no remote module. The Instagram page is sandboxed and context-isolated.
 - **Stop** stops the routine. The app keeps running, and the log stays.
 
 ## Records (kept per signed-in account)
@@ -93,7 +93,7 @@ The per-hour limit must allow the daily one: hourly × 16 has to be at least dai
   - "Following @x (12 of 150 today)";
   - "Resting until 3:40 PM: hourly follow limit";
   - "Stopped: Instagram blocked actions. Try again tomorrow."
-- **Below the status:** today's counters against their limits, the countdown to the next action, and **Show Instagram window**.
+- **Below the status:** today's counters against their limits, the countdown to the next action, and **Show Instagram**.
 - **Sources:** add or remove accounts, with a recommendation of five or more.
 - **Activities:**
   - follow sources' followers;
@@ -112,6 +112,6 @@ The per-hour limit must allow the daily one: hourly × 16 has to be at least dai
 | Part | Where | What it does |
 |---|---|---|
 | Scheduler | Main process | Pure functions, unit-tested: picks the next action within limits, delays and active hours, and records the result. |
-| Executor | The Instagram window | Navigation is done by the main process, after Watch's home-page read confirms the signed-in account. A script in an isolated world recognises the button by its localised label, clicks it and confirms the state change, then reports back. |
+| Executor | The Instagram page | Navigation is done by the main process, after Watch's home-page read confirms the signed-in account. A script in an isolated world recognises the button by its localised label, clicks it and confirms the state change, then reports back. |
 | Reads | Watch's Instagram client | Allowlisted GET requests by ID. |
-| Window | The Instagram window | Can be hidden. Background throttling is off while a routine runs. |
+| Page | The Instagram tab | Docked in the app window or popped out; it keeps working while another tab is on screen. Background throttling is off while a routine runs. |

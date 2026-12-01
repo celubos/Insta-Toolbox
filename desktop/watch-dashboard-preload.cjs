@@ -6,10 +6,23 @@
 //                                                      checked again in the main process
 //   instaToolboxDesktop.storage.onChanged.addListener(callback)
 //                                                      called when Watch data changes
+//   instaToolboxDesktop.onShowSection(callback)       called with a section name when
+//                                                      the app asks for that section
 
 const { contextBridge, ipcRenderer } = require('electron');
 
 const listeners = new Set();
+const sectionListeners = new Set();
+const SECTION = /^[a-z]{1,20}$/;
+
+ipcRenderer.on('watch-dashboard:show-section', (_event, section) => {
+  if (typeof section !== 'string' || !SECTION.test(section)) return;
+  for (const listener of sectionListeners) {
+    try {
+      listener(section);
+    } catch { /* one listener's error never stops the others */ }
+  }
+});
 
 ipcRenderer.on('watch-dashboard:changed', () => {
   for (const listener of listeners) {
@@ -30,6 +43,9 @@ contextBridge.exposeInMainWorld('instaToolboxDesktop', Object.freeze({
       return ipcRenderer.invoke('watch-dashboard:message', { type: 'watch:command', command: message.command, args });
     },
   }),
+  onShowSection(callback) {
+    if (typeof callback === 'function') sectionListeners.add(callback);
+  },
   storage: Object.freeze({
     onChanged: Object.freeze({
       addListener(callback) {

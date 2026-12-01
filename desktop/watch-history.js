@@ -186,7 +186,7 @@
       }
       return row;
     }));
-    if (!snapshot.people.length) people.append(el('li', { text: 'Sign in to Instagram in the Instagram window, then start watching.' }));
+    if (!snapshot.people.length) people.append(el('li', { text: 'Sign in to Instagram in the Instagram tab, then start watching.' }));
 
     const directory = $('directory');
     directory.replaceChildren(...snapshot.directory.slice(0, 5_000).map((entry) => el('option', { attrs: { value: `@${entry.username}` } })));
@@ -200,7 +200,7 @@
     const learned = meta.queries?.PolarisDirectInboxQuery && meta.queries?.IGDThreadDetailQuery;
     $('queries').textContent = learned
       ? 'Unsent DMs: ready.'
-      : 'Unsent DMs: open your DMs and one chat in the Instagram window once, so Watch learns how Instagram reads them.';
+      : 'Unsent DMs: open your DMs and one chat in the Instagram tab once, so Watch learns how Instagram reads them.';
     const markSeen = $('mark-seen');
     markSeen.disabled = !meta.unseen;
     markSeen.textContent = meta.unseen ? `Mark ${plural(meta.unseen, 'change')} as seen` : 'Nothing new';
@@ -286,7 +286,7 @@
     $('watch-enabled').addEventListener('change', (event) => {
       const enabled = event.target.checked;
       void run('setWatchEnabled', { enabled }, enabled
-        ? 'Watch is on. Sign in to Instagram in the Instagram window if it asks.'
+        ? 'Watch is on. Sign in to Instagram in the Instagram tab if it asks.'
         : 'Watch is off in this app.');
     });
     $('open-at-login').addEventListener('change', (event) => {

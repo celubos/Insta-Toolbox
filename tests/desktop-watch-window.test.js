@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 
 import {
   GRAPHQL_URL_FILTER, HISTORY_PAGE_URL, INSTAGRAM_PARTITION, LEARN_URL_FILTER, WATCH_TAG_HEADER,
-  allowInstagramNavigation, chromeUserAgent, configureInstagramSession, createHistoryWindow, createInstagramWindow,
-  externalUrl, extractLearnedQuery, isGraphqlRequestUrl, isHistoryPageUrl, rewriteTaggedGraphqlHeaders,
+  INSTAGRAM_WEB_PREFERENCES, allowInstagramNavigation, chromeUserAgent, configureInstagramSession, createHistoryWindow,
+  externalUrl, guardInstagramContents, extractLearnedQuery, isGraphqlRequestUrl, isHistoryPageUrl, rewriteTaggedGraphqlHeaders,
   tagWatchRequestHeaders,
 } from '../desktop/watch-window.mjs';
 
@@ -220,11 +220,9 @@ const navigation = (url) => {
   return event;
 };
 
-test('the Instagram window is sandboxed in its own session and sends other sites to the system browser', async () => {
+test('the Instagram page is sandboxed in its own session and sends other sites to the system browser', async () => {
   const fake = fakeElectronWindows();
-  let hide = true;
-  const window = createInstagramWindow({ BrowserWindow: fake.FakeBrowserWindow, shell: fake.shell, iconPath: 'icon.png', hideOnClose: () => hide });
-  const prefs = window.options.webPreferences;
+  const prefs = INSTAGRAM_WEB_PREFERENCES;
   assert.equal(prefs.partition, INSTAGRAM_PARTITION);
   assert.equal(prefs.partition, 'persist:instagram');
   assert.equal(prefs.contextIsolation, true);
@@ -232,8 +230,10 @@ test('the Instagram window is sandboxed in its own session and sends other sites
   assert.equal(prefs.nodeIntegration, false);
   assert.equal(prefs.webSecurity, true);
   assert.equal('preload' in prefs, false, 'no preload runs in Instagram\'s page');
-  assert.deepEqual(window.loaded, ['https://www.instagram.com/']);
 
+  const window = new fake.FakeBrowserWindow({});
+  const loaded = [];
+  guardInstagramContents(window.webContents, { shell: fake.shell, open: (url) => loaded.push(url) });
   const inside = navigation('https://www.instagram.com/accounts/login/');
   window.contentsEvents['will-navigate'](inside, inside.url);
   assert.equal(inside.prevented, false);
@@ -252,17 +252,11 @@ test('the Instagram window is sandboxed in its own session and sends other sites
   assert.deepEqual(window.openHandler({ url: 'https://example.com/' }), { action: 'deny' });
   assert.deepEqual(window.openHandler({ url: 'https://www.instagram.com/p/abc/' }), { action: 'deny' });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(window.loaded.at(-1), 'https://www.instagram.com/p/abc/');
+  assert.deepEqual(loaded, ['https://www.instagram.com/p/abc/']);
   assert.deepEqual(fake.opened.at(-1), 'https://example.com/');
-
-  const close = { prevented: false, preventDefault() { this.prevented = true; } };
-  window.events.close(close);
-  assert.equal(close.prevented, true);
-  assert.equal(window.hidden, true);
-  hide = false;
-  const quit = { prevented: false, preventDefault() { this.prevented = true; } };
-  window.events.close(quit);
-  assert.equal(quit.prevented, false);
+  const webview = { prevented: false, preventDefault() { this.prevented = true; } };
+  window.contentsEvents['will-attach-webview'](webview);
+  assert.equal(webview.prevented, true);
 });
 
 test('the Watch history window is a local, isolated page with a preload and no navigation', () => {

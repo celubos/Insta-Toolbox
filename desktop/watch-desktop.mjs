@@ -1,11 +1,11 @@
 // Wires desktop Watch into the app. Watch is the app's home:
 // - the Watch window (the dashboard, watch-dashboard.mjs) and its IPC;
 // - the Watch engine, running in the main process every minute;
-// - the Instagram window you sign in with;
+// - the Instagram tab you sign in with (instagram-dock.mjs), which can pop out;
 // - the tray (the app keeps running there once setup is done), the app menu
 //   and Start with Windows (open at login, started hidden in the tray);
 // - Live Like Me (live-like-me.mjs), which reads through Watch's client and
-//   clicks in the Instagram window (live-executor.mjs);
+//   clicks in the Instagram page (live-executor.mjs);
 // - in-app updates from GitHub releases (packaged app only);
 // - the older Watch history window and the Chrome mirror registration, kept
 //   for the extension but no longer in any menu.
@@ -34,10 +34,15 @@ import { createMediaKeeper } from './watch-media.mjs';
 import { createMirrorReader, matchesQuery, validateEvent } from './watch-mirror.mjs';
 import { DESKTOP_WATCH_DIRECTORY, MIRROR_DIRECTORY } from './watch-paths.mjs';
 import { createUpdater, loadAutoUpdater } from './watch-updater.mjs';
+import { createInstagramDock } from './instagram-dock.mjs';
 import {
-  INSTAGRAM_PARTITION, allowInstagramNavigation, configureInstagramSession, createHistoryWindow,
-  createInstagramWindow, isHistoryPageUrl,
+  INSTAGRAM_PARTITION, configureInstagramSession, createHistoryWindow, isHistoryPageUrl,
 } from './watch-window.mjs';
+
+// The dashboard's Instagram tab, and the channel that asks the dashboard to
+// show a section.
+export const INSTAGRAM_SECTION = 'instagram';
+export const SHOW_SECTION_CHANNEL = 'watch-dashboard:show-section';
 
 export const DEFAULT_EXTENSION_IDS = Object.freeze(['finkfnpkhbghbbngmlljfiealdfjalgo']);
 
@@ -109,7 +114,8 @@ export async function installWatchDesktop({
   log = (text) => console.error(text),
 }) {
   const {
-    app, BrowserWindow, Menu, MenuItem, Tray, nativeImage, nativeTheme, Notification, ipcMain, session, shell,
+    app, BaseWindow, BrowserWindow, Menu, MenuItem, Tray, WebContentsView, nativeImage, nativeTheme, Notification, ipcMain,
+    session, shell,
   } = electron;
   const settings = createAppSettings({ userDataRoot, fs });
   let current = await settings.read();
@@ -120,7 +126,6 @@ export async function installWatchDesktop({
   const dashboardPreloadPath = path.join(appRoot, 'desktop', 'watch-dashboard-preload.cjs');
   let token = null;
   let instagramSession = null;
-  let instagramWindow = null;
   let historyWindow = null;
   let watchWindow = null;
   let folderWatcher = null;
@@ -175,36 +180,38 @@ export async function installWatchDesktop({
     window.focus();
   }
 
-  function newInstagramWindow(url, showOnReady) {
-    ensureInstagramSession();
-    const window = createInstagramWindow({
-      BrowserWindow,
-      shell,
-      iconPath,
-      url,
-      hideOnClose: () => Boolean(service) && !quitting,
-      showOnReady,
-    });
-    instagramWindow = window;
-    window.on('session-end', () => { quitting = true; });
-    window.on('closed', () => { if (instagramWindow === window) instagramWindow = null; });
-    return window;
-  }
+  // Instagram lives in the Watch window's Instagram tab, and can pop out
+  // into a window of its own (instagram-dock.mjs).
+  const instagram = createInstagramDock({
+    WebContentsView,
+    BaseWindow,
+    shell,
+    iconPath,
+    ensureSession: () => ensureInstagramSession(),
+    getHost: ({ create = false, show = false } = {}) => {
+      if (watchWindow && !watchWindow.isDestroyed()) return watchWindow;
+      return create ? openWatchWindow({ show }) : null;
+    },
+    showTab: () => showSection(INSTAGRAM_SECTION),
+    onState: () => announceChange(),
+    log,
+  });
 
   function openInstagramWindow(url) {
-    ensureInstagramSession();
-    if (instagramWindow && !instagramWindow.isDestroyed()) {
-      if (url && allowInstagramNavigation(url)) void instagramWindow.loadURL(url);
-      reveal(instagramWindow);
-      return instagramWindow;
-    }
-    return newInstagramWindow(url, true);
+    return instagram.show(url);
   }
 
-  // Live Like Me works in the Instagram window, which may stay hidden.
+  // Live Like Me works in the Instagram page, which may stay out of sight.
   function instagramWindowForLive({ create = true } = {}) {
-    if (instagramWindow && !instagramWindow.isDestroyed()) return instagramWindow;
-    return create ? newInstagramWindow(undefined, false) : null;
+    return instagram.forLive({ create });
+  }
+
+  // Shows the Watch window on one of its sections.
+  function showSection(section) {
+    const window = openWatchWindow();
+    const send = () => { if (!window.isDestroyed()) window.webContents.send(SHOW_SECTION_CHANNEL, section); };
+    if (window.webContents.isLoading()) window.webContents.once('did-finish-load', send);
+    else send();
   }
 
   // --- Change notices (the Watch window and the history window) ---
@@ -224,12 +231,13 @@ export async function installWatchDesktop({
     return BrowserWindow.getAllWindows().some((window) => window !== except && !window.isDestroyed() && window.isVisible());
   }
 
-  function openWatchWindow() {
+  // `show: false` builds it hidden, for the Instagram page Live Like Me uses.
+  function openWatchWindow({ show = true } = {}) {
     if (watchWindow && !watchWindow.isDestroyed()) {
       // A load that failed earlier left another page: load Watch again.
       const contents = watchWindow.webContents;
       if (!contents.isLoading() && !isWatchPageUrl(contents.getURL())) void watchWindow.loadURL(WATCH_PAGE_URL).catch(logError);
-      reveal(watchWindow);
+      if (show) reveal(watchWindow);
       return watchWindow;
     }
     const window = createWatchWindow({
@@ -241,11 +249,13 @@ export async function installWatchDesktop({
       openInstagramUrl: (url) => openInstagramWindow(url),
       // Once set up, Watch keeps running in the tray; quit from the tray or menu.
       hideOnClose: () => setupDone && !quitting,
+      showOnReady: show,
       load: loadWindow ? (target) => loadWindow(target, WATCH_PAGE_URL) : null,
     });
     watchWindow = window;
     window.on('session-end', () => { quitting = true; });
     window.on('closed', () => {
+      instagram.hostClosed(window);
       if (watchWindow === window) watchWindow = null;
       // Before setup is done there is nothing to keep running.
       if (!setupDone && !quitting && !otherVisibleWindow(window)) app.quit();
@@ -402,6 +412,7 @@ export async function installWatchDesktop({
         readOpenAtLogin: async () => current.openAtLogin,
         setOpenAtLogin: (enabled) => setOpenAtLogin(enabled),
         openInstagram: () => openInstagramWindow(),
+        instagram,
         beep: () => shell.beep(),
         updater,
         media,
@@ -622,7 +633,7 @@ export async function installWatchDesktop({
       id: 'watch-menu',
       submenu: [
         { label: 'Open Watch', id: 'watch-open', click: () => openWatchWindow() },
-        { label: 'Instagram window', id: 'watch-instagram', click: () => openInstagramWindow() },
+        { label: 'Instagram', id: 'watch-instagram', click: () => openInstagramWindow() },
         { label: 'Classic workspace', id: 'watch-classic', click: () => openMainWindow() },
         { type: 'separator' },
         {

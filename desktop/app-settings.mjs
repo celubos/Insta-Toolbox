@@ -14,7 +14,7 @@ const EXTENSION_ID = /^[a-p]{32}$/;
 export function defaultAppSettings() {
   return {
     schema: APP_SETTINGS_SCHEMA,
-    // Run Watch in this app (Instagram window, tray, checks every minute).
+    // Run Watch in this app (Instagram tab, tray, checks every minute).
     watchEnabled: false,
     // Checks stay off until resumed, across restarts.
     watchPaused: false,
