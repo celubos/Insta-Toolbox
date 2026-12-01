@@ -1638,7 +1638,12 @@ function reportIgFrame() {
 }
 
 if (HOST === 'desktop') {
-  new ResizeObserver(reportIgFrame).observe(ig.frame);
+  // The frame moves when the header, its notice or the update banner change
+  // height, not only when the window resizes.
+  const frameWatcher = new ResizeObserver(reportIgFrame);
+  for (const node of [ig.frame, document.querySelector('.top'), byId('update'), document.querySelector('.ig-bar')]) {
+    if (node) frameWatcher.observe(node);
+  }
   window.addEventListener('resize', reportIgFrame);
   document.addEventListener('visibilitychange', reportIgFrame);
 }
