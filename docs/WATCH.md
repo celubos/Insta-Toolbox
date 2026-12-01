@@ -81,4 +81,11 @@ Retention is your choice. The default keeps the feed until you clear it and the 
 
 ## Coming from 4.7
 
-In Friend Watch 4.7, use **Download changes** to save a file. In Watch setup, choose **Import from 4.7**. Your watched people, the lists 4.7 had read completely and your change history carry over.
+Friend Watch 4.6 and 4.7 kept their history in Tampermonkey, and updating to 5.0 leaves it there.
+
+1. Open Instagram, then the Watch tab of the Insta Toolbox panel. Choose **Download Friend Watch history**. The button appears only when there is history to save.
+2. In the app's Watch setup, choose **Import from 4.7** and pick that file. You can also import later under **Settings**.
+
+Your watched people, the lists 4.7 had read completely and your change history carry over. If Friend Watch ran on more than one Instagram account, the file holds each of them, and the app imports the account you are signed in to.
+
+A file saved with 4.7's own **Download changes** button also works, but it has no lists, so Watch's first read of each list is a quiet starting point.

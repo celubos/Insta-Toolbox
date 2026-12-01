@@ -176,7 +176,7 @@ test('commands reach the service and the app, with the extension\'s data command
     lists: { '100:followers': { proven: true, capturedAt: 5, ids: ['900'], names: { 900: 'sam' } } },
     events: [{ id: 'x1', kind: 'follow', at: 10, from: { id: '900', username: 'sam' }, to: { id: '100', username: 'me' } }],
   } });
-  assert.deepEqual(imported, { people: 1, lists: 1, events: 1 });
+  assert.deepEqual(imported, { people: 1, lists: 1, events: 1, withLists: true });
   const afterImport = await dashboard.run('snapshot');
   assert.equal(afterImport.meta.owner.username, 'me');
   assert.equal(afterImport.meta.unseen, 1);

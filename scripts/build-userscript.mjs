@@ -23,7 +23,7 @@ const moduleFiles = [
     'presence-history-journal', 'presence-session-panel',
     'presence-growth', 'presence-growth-draft', 'presence-growth-panel', 'insights',
     'watch-bridge', 'watch-panel',
-    ...['allowlist', 'change-engine', 'client', 'engine', 'errors', 'list-reader', 'parsers', 'scheduler', 'snapshot', 'store']
+    ...['allowlist', 'change-engine', 'client', 'engine', 'errors', 'import-47', 'list-reader', 'parsers', 'scheduler', 'snapshot', 'store']
       .map(name => `watch/${name}`)]
     .map(name => `extension/${name}.js`),
   'src/core/presence.js',

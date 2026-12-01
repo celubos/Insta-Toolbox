@@ -2,6 +2,8 @@
 // watched, and Check now. In the extension it hands the full feed, log and
 // settings to the dashboard; in the Tampermonkey lite mode it is the whole UI.
 
+import { friendWatchHistoryFile } from './watch/import-47.js';
+
 const FEED_LIMIT = 8;
 const MATCH_LIMIT = 8;
 
@@ -76,7 +78,13 @@ const STYLE = `
 export const APP_RELEASES_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest';
 export const WATCH_GUIDE_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/WATCH.md';
 
-export function mountWatchAppCard({ container, document }) {
+// history47, in Tampermonkey: read() returns the Friend Watch 4.6/4.7 states
+// still saved there, save(name, payload) downloads a JSON file.
+export function historyFileName(at = Date.now()) {
+  return `insta-toolbox-friend-watch-history-${new Date(at).toISOString().slice(0, 10)}.json`;
+}
+
+export function mountWatchAppCard({ container, document, history47 = null, onStatus = () => {}, now = () => Date.now() }) {
   if (!container) throw new Error('mountWatchAppCard needs a container');
   const create = (tag, text = '', className = '') => {
     const node = document.createElement(tag);
@@ -111,7 +119,51 @@ export function mountWatchAppCard({ container, document }) {
   card.append(title, lead, list, actions, note);
   root.append(style, card);
   container.replaceChildren(root);
-  return Object.freeze({ render() {}, shown() {}, hidden() {}, snapshot: () => null, dispose() {} });
+
+  // Friend Watch 4.6/4.7 kept its history in Tampermonkey. Offer it as a file
+  // the app's Watch setup imports, but only when there is something to save.
+  let disposed = false;
+  const history = create('section', '', 'card');
+  history.dataset.role = 'watch-history-47';
+  history.hidden = true;
+  const historyTitle = create('h3', 'Bring your Friend Watch history');
+  const historyText = create('p', '', 'wt-status');
+  const historySteps = create('p', 'In the app, choose Import from 4.7 during Watch setup (or later under Settings) and pick this file.', 'wt-note');
+  const save = create('button', 'Download Friend Watch history', 'button quiet');
+  save.type = 'button';
+  save.dataset.role = 'watch-download-47';
+  const historyActions = create('div', '', 'wt-actions');
+  historyActions.append(save);
+  history.append(historyTitle, historyText, historyActions, historySteps);
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const fresh = await history47.read();
+      const file = friendWatchHistoryFile(fresh, { at: now() });
+      if (!file.accounts.length) throw new Error('There is no Friend Watch history left to download.');
+      history47.save(historyFileName(now()), file);
+      onStatus('Friend Watch history saved to your downloads.');
+    } catch (error) {
+      onStatus(String(error?.message || error));
+    } finally {
+      save.disabled = false;
+    }
+  });
+  if (history47 && typeof history47.read === 'function' && typeof history47.save === 'function') {
+    root.append(history);
+    Promise.resolve().then(() => history47.read()).then((found) => {
+      if (disposed) return;
+      const states = friendWatchHistoryFile(found, { at: now() }).accounts;
+      if (!states.length) return;
+      const people = states.reduce((sum, state) => sum + state.watch.length, 0);
+      const changes = states.reduce((sum, state) => sum + state.events.length, 0);
+      const accounts = states.map((state) => `@${state.owner.username}`).join(', ');
+      historyText.textContent = `Friend Watch saved ${changes} change${changes === 1 ? '' : 's'} and ${people} watched `
+        + `${people === 1 ? 'person' : 'people'} for ${accounts} in Tampermonkey. Save them as a file to carry them into the app.`;
+      history.hidden = false;
+    }, () => {});
+  }
+  return Object.freeze({ render() {}, shown() {}, hidden() {}, snapshot: () => null, dispose() { disposed = true; } });
 }
 
 export function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onUnseen = () => {}, now = () => Date.now() }) {

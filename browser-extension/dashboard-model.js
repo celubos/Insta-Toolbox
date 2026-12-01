@@ -228,7 +228,7 @@ export const TEXT = Object.freeze({
   desktopNeedsApp: 'This needs the Insta Toolbox desktop app installed on this computer.',
   notConnected: 'Watch did not answer. Try again in a moment.',
   noExtension: 'Open this page from the Insta Toolbox extension.',
-  importHint: 'Use the file from Friend Watch\'s "Download changes" button.',
+  importHint: 'Use the file from "Download Friend Watch history" in the Tampermonkey Watch tab, or from 4.7\'s "Download changes" button.',
   notJson: 'That file is not a JSON file.',
   clearHint: 'This deletes every change, list and setting Watch has saved. It can\'t be undone.',
   exportSaved: 'Export saved to your downloads.',
@@ -890,7 +890,8 @@ export function parseJsonFile(text) {
 
 export function importSummary(result = {}) {
   const count = (value) => (Number.isFinite(value) ? value : 0);
-  return `Imported ${plural(count(result.people), 'person', 'people')}, ${plural(count(result.lists), 'list')} and ${plural(count(result.events), 'change')}.`;
+  const line = `Imported ${plural(count(result.people), 'person', 'people')}, ${plural(count(result.lists), 'list')} and ${plural(count(result.events), 'change')}.`;
+  return result.withLists === false ? `${line} That file has no lists, so Watch's first read of each list starts fresh and reports nothing.` : line;
 }
 
 export function clearConfirmed(text) {

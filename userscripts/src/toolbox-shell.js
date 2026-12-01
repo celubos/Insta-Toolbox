@@ -4117,8 +4117,16 @@
     // in Tampermonkey the Watch tab explains where Watch runs.
     friendWatch = host?.kind !== 'extension' ? null
       : globalThis.InstaToolboxWatchBridge.extension({ send: host.send });
+    // Friend Watch 4.6/4.7 saved one state per account under this prefix.
+    const readFriendWatch47 = async () => {
+      const manager = typeof GM === 'undefined' ? null : GM;
+      if (typeof manager?.listValues !== 'function' || typeof manager?.getValue !== 'function') return [];
+      const keys = (await manager.listValues()).filter(key => typeof key === 'string' && key.startsWith('instaToolboxFriendWatchV1:'));
+      return Promise.all(keys.slice(0, 20).map(key => manager.getValue(key, null)));
+    };
     friendWatchPanel = !friendWatch
-      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document })
+      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document, onStatus: status,
+        history47: { read: readFriendWatch47, save: downloadJson } })
       : globalThis.InstaToolboxWatchPanel.mount({
       container: query('[data-role="watch"]'), document, bridge: friendWatch, onStatus: status,
       onUnseen: (count) => {

@@ -137,7 +137,8 @@ export function createDashboardCommands({
     pause: () => service.run('pause'),
     resume: () => service.run('resume'),
     import47: async ({ snapshot }) => {
-      const imported = importFriendWatch47(snapshot, { at: now() });
+      const current = await store.read('meta');
+      const imported = importFriendWatch47(snapshot, { at: now(), ownerId: current.owner?.id });
       await store.transact(['meta', 'lists', 'events'], ({ meta, lists, events }) => {
         if (meta.owner && meta.owner.id !== imported.owner.id) throw new Error('That 4.7 download belongs to a different account.');
         meta.owner = meta.owner || imported.owner;
@@ -147,7 +148,7 @@ export function createDashboardCommands({
         events.items = [...imported.events.filter((item) => !known.has(item.id)), ...events.items].sort((a, b) => a.at - b.at);
         meta.unseen = unseenCount(events);
       });
-      return { people: imported.people.length, lists: Object.keys(imported.lists).length, events: imported.events.length };
+      return { people: imported.people.length, lists: Object.keys(imported.lists).length, events: imported.events.length, withLists: imported.withLists };
     },
     exportAll: async () => {
       const docs = {};
