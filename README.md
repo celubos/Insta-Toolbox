@@ -24,7 +24,7 @@ There are two parts. Use either or both:
   - unsent DMs;
   - deleted stories and posts.
 
-  Live Like Me runs with daily limits and a full log. Setup happens inside the app.
+  Live Like Me runs with daily limits and a full log. Download `Insta-Toolbox-Setup-<version>.exe` (Windows) or the `.dmg` (macOS) from the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest). It installs in one step and opens on setup.
 
 ### Tampermonkey, in any browser
 
@@ -50,7 +50,7 @@ Need help or found a bug? [Submit a ticket](https://slaveofsolace.com/work/conta
 
 [![Buy me a coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://www.buymeacoffee.com/slaveofsolace)
 
-Already on version 3.x or 4.x? Tampermonkey updates it in place. Remove any 2.x copy so only one panel loads.
+Already on version 3.x or 4.x? Tampermonkey updates it in place. Remove any 2.x copy so only one panel loads. Used Friend Watch in 4.7? Save your history from the Watch tab with **Download Friend Watch history**, then import it in the app's Watch setup.
 
 See [Installation](docs/INSTALLATION.md) for the app, the extension, the web app, checksums, updates, and uninstall steps.
 
@@ -145,7 +145,7 @@ pnpm run qa:overlay:check
 pnpm run verify:repo-hygiene
 ```
 
-The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 5.0.0 moves Watch and the app version of Live Like Me into the desktop app. Version 4.7.0 gives Friend Watch its own tab and live-list reads and leads Presence with Live Like Me. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
+The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 5.0.0 moves Watch and the app version of Live Like Me into the desktop app. Version 4.7.0 gives Friend Watch its own tab and live-list reads and leads Presence with Live Like Me. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Fixtures do not prove authenticated Instagram behavior.
 
 See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [5.0.0 compatibility](docs/compatibility/5.0.0.md), and [5.0.0 acceptance](docs/acceptance/5.0.0.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
 
