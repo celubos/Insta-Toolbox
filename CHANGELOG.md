@@ -2,6 +2,28 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 5.0.0 - 2026-12-01
+
+- Watch replaces Friend Watch and runs in the Insta Toolbox app for Windows
+  and macOS. It tracks your follows and followers and those of up to 10
+  people you choose, unsent DMs, stories deleted early, fewer posts, and
+  accounts that become unavailable or come back. A removal shows as maybe at
+  once and is confirmed by a second read.
+- Watch reads whole lists only, counts accounts Instagram hides, reads long
+  lists in steps, resumes interrupted reads, and keeps to an hourly request
+  budget with back-off.
+- The app is set up inside itself, signs in to Instagram in its own window,
+  lives in the tray, can start with Windows, and updates itself from GitHub
+  releases. On macOS it links to the download instead.
+- Live Like Me in the app follows, likes and unfollows within hourly and
+  daily limits and active hours, with a dry run and a full log.
+- Tampermonkey keeps Mutual Checker, Presence and DM Unsend. Its Watch tab
+  links to the app, and it stands down when the Chrome extension build is
+  installed. The extension stays in the repository, unreleased.
+- Releases publish the userscript and the app with its update files. The web
+  package stays on hold at 4.3.1.
+- Pin patched `cross-spawn` 7.1.2 for the build tools.
+
 ## 4.7.0 - 2026-11-30
 
 - Friend Watch has its own tab with a new-changes badge, reads live lists by

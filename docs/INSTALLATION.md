@@ -2,15 +2,15 @@
 
 ## Choose a version
 
-The current version is **4.7.0**. The install steps below use the release channel, which always serves the latest published release.
+The current version is **5.0.0**. The install steps below use the release channel, which always serves the latest published release.
 
-The exact tested 4.7.0 file is also available as a [commit-pinned download](https://raw.githubusercontent.com/celubos/Insta-Toolbox/b726839e4db196e07616b7e116a466df1fa55406/userscripts/insta-toolbox.user.js). See [4.7.0 changes, checksum and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
+See [5.0.0 changes, checksums and validation](DEVELOPMENT_RELEASE.md). If Insta Toolbox is already installed, Tampermonkey offers **Update** instead of **Install**. Reload Instagram afterward.
 
-**Tampermonkey is the active update channel.** Chrome extension, Windows/macOS desktop and web/PWA packages are **On hold after 4.3.1**. Existing downloads and local data remain available.
+**The userscript and the desktop app are the active update channels.** The web/PWA package and the old Chrome extension are **On hold after 4.3.1**. Existing downloads and local data remain available.
 
-The Tampermonkey link always installs the latest published release. Other package links stay pinned to 4.3.1.
+The Tampermonkey link always installs the latest published release. The app downloads come from the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest), and the app updates itself from there. Web and extension package links stay pinned to 4.3.1.
 
-Tampermonkey is the quickest way to put the toolbox on Instagram. Desktop and web builds provide the larger local workspace for imports, comparisons, reviewed plans, ledgers, and exports.
+Tampermonkey is the quickest way to put the toolbox on Instagram. The app runs Watch and Live Like Me around the clock. The app and the 4.3.1 web build also provide the larger local workspace for imports, comparisons, reviewed plans, ledgers, and exports.
 
 ## Tampermonkey: about one minute
 
@@ -41,7 +41,7 @@ Like my work?
 
 [![Buy me a coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://www.buymeacoffee.com/slaveofsolace)
 
-The panel should show **Mutual Checker**, **Presence**, and **DM Unsend**. Manual Follow / Unfollow is inside Presence.
+The panel should show **Mutual Checker**, **Watch**, **Presence**, and **DM Unsend**. The Watch tab links to the app. Manual Follow / Unfollow is inside Presence.
 
 ### Upgrade from 2.x
 
@@ -77,40 +77,29 @@ Closing the window keeps the app running in the tray. Quit from the tray icon.
 
 **Updates.** The app updates itself from GitHub releases and tells you when an update is ready. On macOS, where the app is not notarized, it tells you to download the new version instead.
 
+**Checksums.** Download `SHA256SUMS.txt` from the same release and compare it with the installer's hash. See [Verify release checksums](#verify-release-checksums).
+
+**Remove.** On Windows, uninstall **Insta Toolbox** from **Settings > Apps > Installed apps**. On macOS, quit the app and move **Insta Toolbox** from Applications to Trash. Remove its application data separately only if you want to erase Watch history and local workspace data.
+
+The universal macOS package targets Intel and Apple Silicon. It is ad-hoc signed, not Developer ID signed or notarized.
+
 **Advanced: Watch as a Chrome extension.** The repository also contains a Chrome extension build of Watch, in `browser-extension/`. It is not released. To try it, build it with `pnpm run build:browser-extension` and load `dist/browser-extension` with **Load unpacked** in Developer mode. With the extension installed, a Tampermonkey copy of the toolbox stands down, so the two never run twice.
 
 To remove it, open `chrome://extensions`, select **Remove**, and delete the extracted folder if you no longer need it. Removing the extension deletes its stored Watch data. Export it first from Watch settings if you want to keep it.
 
 The older [4.3.1 extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip) is still attached to its own release for anyone who needs it.
 
-## Windows desktop app
+## Older 4.3.1 desktop builds
 
-1. [Download the Windows installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Setup-4.3.1.exe) and [checksums](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt).
-2. Verify the checksum.
-3. Double-click the installer.
+The 4.3.1 desktop builds stay attached to their release. They do not update themselves; the [Insta Toolbox app](#insta-toolbox-app) replaces them.
 
-The release provides one installer file. The setup wizard lets you choose an
-installation directory. It may show a Windows SmartScreen warning because public
-builds are unsigned. Check the release checksum and repository source before
-choosing **More info** and **Run anyway**.
-
-Uninstall from **Settings > Apps > Installed apps > Insta Toolbox**.
-
-## macOS desktop app
-
-1. [Download the macOS DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.dmg) and [checksums](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt).
-2. Verify the checksum.
-3. Open the DMG and drag **Insta Toolbox** to Applications.
-
-The universal package targets Intel and Apple Silicon. Public builds are not notarized unless the release notes explicitly say they are. On first launch, control-click the app, choose **Open**, then confirm the macOS warning.
-
-The release also includes a [portable macOS ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.zip). Verify its checksum, extract it, and move **Insta Toolbox** to Applications. It contains the same universal app and has the same signing and notarization limits as the DMG.
-
-To remove it, quit the app and move **Insta Toolbox** from Applications to Trash. Remove its application data separately only if you want to erase local workspace history.
+- Windows: [installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Setup-4.3.1.exe)
+- macOS: [DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.dmg) and [portable ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.zip)
+- [Checksums](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt)
 
 ## Web app and PWA
 
-Open the hosted workspace at:
+The web package is **On hold after 4.3.1**. Open the hosted workspace at:
 
 **[slaveofsolace.github.io/Insta-Toolbox](https://slaveofsolace.github.io/Insta-Toolbox/)**
 
@@ -129,19 +118,19 @@ To remove an installed PWA, use the browser's app menu. Clear that site's storag
 
 ## Verify release checksums
 
-Download `SHA256SUMS.txt` from the same release as the package.
+Download `SHA256SUMS.txt` from the same release as the package: the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest) for the app, or [4.3.1](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt) for the held packages.
 
 ### Windows PowerShell
 
 ```powershell
-Get-FileHash .\Insta-Toolbox-Setup-4.3.1.exe -Algorithm SHA256
+Get-FileHash .\Insta-Toolbox-Setup-5.0.0.exe -Algorithm SHA256
 Get-FileHash .\Insta-Toolbox-Extension-4.3.1.zip -Algorithm SHA256
 ```
 
 ### macOS or Linux
 
 ```sh
-shasum -a 256 Insta-Toolbox-4.3.1-universal.dmg
+shasum -a 256 Insta-Toolbox-5.0.0-universal.dmg
 shasum -a 256 insta-toolbox-web-4.3.1.zip
 ```
 
@@ -191,6 +180,11 @@ Read the reason shown in the active tool. Challenge, rate-limit, wrong-thread, c
 
 ## Acceptance and support
 
+Version 5.0.0 replaces Friend Watch with [Watch](WATCH.md), which runs in the
+Insta Toolbox app, and adds the app version of
+[Live Like Me](LIVE_LIKE_ME_APP.md). Tampermonkey's Watch tab links to the
+app, and the userscript requests no new grants.
+
 Version 4.6.0 adds [Friend Watch](FRIEND_WATCH.md): scheduled follow and
 unfollow notifications that run in your own browser. Allow notifications for
 instagram.com when asked.
@@ -213,6 +207,8 @@ private history storage. The 500-entry display/export limit is not a global
 physical-storage cap. Identity, author and stable installation URLs remain
 unchanged.
 
+- [5.0.0 acceptance](acceptance/5.0.0.md)
+- [5.0.0 compatibility](compatibility/5.0.0.md)
 - [4.7.0 acceptance](acceptance/4.7.0.md)
 - [4.7.0 compatibility](compatibility/4.7.0.md)
 - [4.6.2 acceptance](acceptance/4.6.2.md)

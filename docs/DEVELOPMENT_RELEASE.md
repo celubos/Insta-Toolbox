@@ -1,24 +1,51 @@
-# Insta Toolbox 4.7.0
+# Insta Toolbox 5.0.0
 
-Version **4.7.0** follows 4.6.2 on the Tampermonkey release channel.
-Extension, desktop and web/PWA packages stay on hold at
-[4.3.1](https://github.com/celubos/Insta-Toolbox/releases/tag/v4.3.1).
+Version **5.0.0** follows 4.7.0. The userscript and the desktop app are the
+release channels. The web/PWA package stays on hold at
+[4.3.1](https://github.com/celubos/Insta-Toolbox/releases/tag/v4.3.1). The
+Chrome extension stays in the repository as an advanced, unreleased build.
 
 ## Install or update
 
+Tampermonkey:
+
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome 138 or newer, enable **Allow User Scripts** in Tampermonkey's extension details; older Chrome and Edge use Developer Mode.
-2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) or the [commit-pinned 4.7.0 userscript](https://raw.githubusercontent.com/celubos/Insta-Toolbox/b726839e4db196e07616b7e116a466df1fa55406/userscripts/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
+2. Open the [release install link](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js). Choose **Install**, or **Update** if Insta Toolbox is already installed.
 3. Reload Instagram and open **IT**. Keep one Insta Toolbox copy enabled.
 
-The pinned file is **989,683 bytes**, SHA-256:
+The Insta Toolbox app:
 
-`dffbdafb322c5b5d18db8a2e30f867ebad944f37f7d01c87f781ee85e54a7879`
+1. Open the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest) and download `Insta-Toolbox-Setup-5.0.0.exe` for Windows, or `Insta-Toolbox-5.0.0-universal.dmg` for macOS.
+2. Check its SHA-256 against `SHA256SUMS.txt` from the same release.
+3. Open it and follow Watch setup in the app. See [installation](INSTALLATION.md#insta-toolbox-app).
 
-Tampermonkey checks the stable release URL for updates. A development build
-does not update itself to a later development build; reopen this page instead.
-Existing userscript identity, author and stable update URLs are preserved.
+The release's `SHA256SUMS.txt` lists the SHA-256 of every published file.
+Tampermonkey checks the stable release URL for updates, and the app checks the
+latest release. Existing userscript identity, author and stable update URLs
+are preserved.
 
-## Changes since 4.6.2
+## Changes since 4.7.0
+
+- **Watch replaces Friend Watch:** it runs in the Insta Toolbox app and tracks
+  your follows and followers and those of up to 10 people you choose, unsent
+  DMs, stories deleted early, fewer posts, and accounts that become
+  unavailable or come back. A removal shows as maybe at once and is confirmed
+  by a second read. See [Watch](WATCH.md).
+- **A rebuilt engine:** whole lists only, accounts Instagram hides counted,
+  long lists read in steps, resumable reads, an hourly request budget and
+  back-off.
+- **The Insta Toolbox app:** setup in the app, its own Instagram window, the
+  tray, Start with Windows (on by default), and updates from GitHub releases.
+  On macOS it links to the download instead.
+- **Live Like Me in the app:** follows, likes and unfollows within hourly and
+  daily limits and active hours, with a dry run and a full log. See
+  [Live Like Me in the app](LIVE_LIKE_ME_APP.md).
+- **Tampermonkey:** keeps Mutual Checker, Presence and DM Unsend. Its Watch
+  tab links to the app. It stands down when the Chrome extension build is
+  installed.
+- **Security:** patched `cross-spawn` 7.1.2 is pinned for the build tools.
+
+## Changes in 4.7.0
 
 - **Friend Watch tab and live lists:** Friend Watch has its own tab with a
   new-changes badge, reads your lists by your account ID instead of the stale
@@ -58,12 +85,13 @@ Existing userscript identity, author and stable update URLs are preserved.
   account.
 - **DM Unsend:** recognizes your messages in Instagram's current layout.
 
-See the [changelog](../CHANGELOG.md), [4.7.0 acceptance](acceptance/4.7.0.md)
-and [4.7.0 compatibility](compatibility/4.7.0.md).
+See the [changelog](../CHANGELOG.md), [5.0.0 acceptance](acceptance/5.0.0.md)
+and [5.0.0 compatibility](compatibility/5.0.0.md).
 
 ## Verification
 
 Full local and CI results for the exact candidate are recorded in its pull
-request; live results are in the [acceptance record](acceptance/4.7.0.md).
+request; live results are in the [acceptance record](acceptance/5.0.0.md).
 Publication promotes the exact successful main CI artifacts through the
-protected release workflow.
+protected release workflow. `latest.yml` and `latest-mac.yml` are checked
+against their package's version and SHA-512 first.

@@ -2,12 +2,12 @@
 
 ### Latest version:
 
-**Version 4.7.0** gives **Friend Watch** its own tab and makes it work from live lists, so follows and unfollows show up without refreshing, and leads Presence with **Live Like Me**. Friend Watch notifies you when people follow or unfollow you or friends you choose, running 24/7 in your own browser. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
+**Version 5.0.0** brings the **Insta Toolbox app** for Windows and macOS, the new home of **Watch** and the app version of **Live Like Me**. Watch replaces Friend Watch: from the tray, around the clock, it tracks follows and unfollows for you and up to 10 people you choose, unsent DMs, stories deleted early and fewer posts. Tampermonkey keeps Mutual Checker, Presence and DM Unsend. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
 
 **Tool highlights:**
 - DM unsend and Mass DM unsend (Ghost mode)
 - Mutual Checker
-- Friend Watch (follow and unfollow notifications)
+- Watch, in the Insta Toolbox app (follows, unfollows, unsent DMs, deleted stories)
 - "Presence" (emulation) tool(s)
 ______________
 **Install the latest stable version [here](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js)*** - **New here? *See the steps below***
@@ -52,7 +52,7 @@ Need help or found a bug? [Submit a ticket](https://slaveofsolace.com/work/conta
 
 Already on version 3.x or 4.x? Tampermonkey updates it in place. Remove any 2.x copy so only one panel loads.
 
-See [Installation](docs/INSTALLATION.md) for the extension, desktop apps, web app, checksums, updates, and uninstall steps.
+See [Installation](docs/INSTALLATION.md) for the app, the extension, the web app, checksums, updates, and uninstall steps.
 
 ![Insta Toolbox workspace overview](docs/media/insta-toolbox-preview.png)
 
@@ -61,7 +61,8 @@ See [Installation](docs/INSTALLATION.md) for the extension, desktop apps, web ap
 - **Mutual Checker** compares the accounts Instagram returns. Browse, search, or download the results even when a list is partial. Partial results use “Not found” labels: a missing account may still be a mutual. [Why lists can be partial](docs/MUTUAL_CHECKER_PARTIAL_RESULTS.md).
 - **Presence** opens on **Live Like Me**: it views stories, likes stories and posts, follows people on Explore and accepts incoming requests through Instagram's visible controls for the time you choose, at a Normal, Relaxed or Slow pace, optionally staying under an hourly limit per activity. A live dashboard shows time left and a counter per activity. A Quick session runs a set number of actions instead. Pause, Stop, and a private activity log stay available.
 - **DM Unsend** removes your messages from the open conversation. **Start Ghost Mode** finds available conversations, asks for one confirmation, then cleans up ten conversations at a time. Each group of tabs finishes and closes before the next ten open. Keep the inbox tab open; Unsend clicks share the account pacing. Selected cleanups can use smaller batches.
-- **Friend Watch**, in its own tab, reads your live Followers and Following and up to five friends every 30 minutes (or as often as you choose) and notifies you about follows and unfollows to, from and between you. An unfollow is confirmed by a second read in the same check before it is shown. Keep Instagram open on a computer that stays on to watch 24/7 for free. [How Friend Watch works](docs/FRIEND_WATCH.md).
+- **Watch**, in the Insta Toolbox app, tracks your follows and followers and those of up to 10 people you choose, unsent DMs, stories deleted early, fewer posts, and accounts that become unavailable or come back. A removal shows as **maybe** at once and is confirmed by a second read. Tampermonkey's Watch tab links to the app. [How Watch works](docs/WATCH.md).
+- **Live Like Me in the app** follows people who follow the sources you choose, likes a few of their posts and unfollows non-followers after a few days, within hourly and daily limits and active hours, with a dry run and a full log. [How it works](docs/LIVE_LIKE_ME_APP.md).
 - **Profile and content insights**, inside Mutual Checker, summarize loaded posts, linked hashtags and media types, with text and JSON downloads. Results describe the loaded sample, not a complete account history.
 - **Workspace** keeps local imports, comparisons, reviewed plans, ledgers, and exports in the PWA or desktop app.
 
@@ -71,42 +72,43 @@ Mutual Checker waits before retrying rate-limited reads: Instagram's reset time 
 
 ## Other ways to run it
 
-**Tampermonkey is the active update channel.** All other packages are **On hold after 4.3.1**. Their existing code, data and downloads remain available; future feature work focuses on the userscript.
+**The userscript and the desktop app are the active update channels.** The web package and the old Chrome extension are **On hold after 4.3.1**. Their existing code, data and downloads remain available.
 
-The Tampermonkey link always serves the latest published release. Other downloads stay pinned to [4.3.1](https://github.com/slaveofsolace/Insta-Toolbox/releases/tag/v4.3.1).
+The Tampermonkey link always serves the latest published release. The app downloads come from the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest), and the app updates itself from there. Held downloads stay pinned to [4.3.1](https://github.com/slaveofsolace/Insta-Toolbox/releases/tag/v4.3.1).
 
 | Surface | Status | Release file |
 | --- | --- | --- |
 | Tampermonkey | Active | [Install userscript](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) |
-| Chrome extension | On hold after 4.3.1 | [Download ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip) |
-| Windows desktop | On hold after 4.3.1 | [Download installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Setup-4.3.1.exe) |
-| macOS desktop | On hold after 4.3.1 | [Download DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.dmg) |
-| macOS portable | On hold after 4.3.1 | [Download ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.zip) |
+| Windows desktop app | Active from 5.0 | [Latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest): `Insta-Toolbox-Setup-<version>.exe` |
+| macOS desktop app | Active from 5.0 | [Latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest): `Insta-Toolbox-<version>-universal.dmg` or `.zip` |
 | Web/PWA | On hold after 4.3.1 | [Download web package](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/insta-toolbox-web-4.3.1.zip) |
+| Chrome extension | On hold after 4.3.1 (repo-only 5.0 build) | [Download 4.3.1 ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip) |
+
+The 4.3.1 desktop builds stay attached to their release: [Windows installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Setup-4.3.1.exe), [macOS DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.dmg) and [macOS ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.zip). They do not update themselves.
 
 Windows packages are unsigned. macOS packages are ad-hoc signed, but not Developer ID signed or notarized. Confirm the checksum before opening a download.
 
 ### Check a download
 
-Download [SHA256SUMS.txt for 4.3.1](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt) for the held packages. For the latest userscript, use checksums from its release.
+For the app and the userscript, download `SHA256SUMS.txt` from the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest). For the held packages, download [SHA256SUMS.txt for 4.3.1](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/SHA256SUMS.txt).
 
 Windows PowerShell:
 
 ```powershell
-Get-FileHash .\Insta-Toolbox-Setup-4.3.1.exe -Algorithm SHA256
+Get-FileHash .\Insta-Toolbox-Setup-5.0.0.exe -Algorithm SHA256
 ```
 
 macOS:
 
 ```sh
-shasum -a 256 Insta-Toolbox-4.3.1-universal.dmg
+shasum -a 256 Insta-Toolbox-5.0.0-universal.dmg
 ```
 
 Match the printed hash to the file's entry in `SHA256SUMS.txt`.
 
 ## Data and permissions
 
-Insta Toolbox is local-first. It does not ask for an Instagram password, read cookies directly, send analytics, or use a remote control service. The overlay uses the Instagram session already active in the tab. Required host access is limited to Instagram. Pairing requests optional access only to the exact workspace origin you approve.
+Insta Toolbox is local-first. It does not ask for an Instagram password, read cookies directly, send analytics, or use a remote control service. The overlay uses the Instagram session already active in the tab. The app uses its own Instagram window, where you sign in yourself; it does not handle your password. Required host access is limited to Instagram. Pairing requests optional access only to the exact workspace origin you approve.
 
 Instagram utilities that run locally in your browser. Check mutuals, review follow or unfollow targets, and unsend your own messages from the conversation you have open.
 
@@ -143,9 +145,9 @@ pnpm run qa:overlay:check
 pnpm run verify:repo-hygiene
 ```
 
-The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 4.7.0 gives Friend Watch its own tab and live-list reads and leads Presence with Live Like Me. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
+The development matrix covers the PWA, extension, userscript, layout controls, and packaged apps. Version 5.0.0 moves Watch and the app version of Live Like Me into the desktop app. Version 4.7.0 gives Friend Watch its own tab and live-list reads and leads Presence with Live Like Me. Version 4.6.2 re-reads shuffled Mutual Checker lists. Version 4.6.1 removes extra steps. Version 4.6.0 adds Friend Watch. Version 4.5.0 checks your own followers and following through the list route that still works after Instagram retired its account lookups. DM Unsend and Ghost Mode run the 4.3.9 code; the 4.3.10 discovery-recovery change was withdrawn. Installed 4.3.9 completed native list scans, Presence controls, serial-tab history retention, loaded-post Insights and one approved message removal. Its Ghost discovery lost state during a full-page navigation, so complete acceptance remains held. The timed 377-activity Live Like Me result belongs to 4.3.8. Official release also requires authorized maintainer dispatch/review access, which is unavailable. Fixtures do not prove authenticated Instagram behavior.
 
-See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [4.7.0 compatibility](docs/compatibility/4.7.0.md), and [4.7.0 acceptance](docs/acceptance/4.7.0.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
+See [Contributing](CONTRIBUTING.md), [Maintainer Guide](docs/MAINTAINER_GUIDE.md), [5.0.0 compatibility](docs/compatibility/5.0.0.md), and [5.0.0 acceptance](docs/acceptance/5.0.0.md). The held packages retain their [4.3.1 compatibility](docs/compatibility/4.3.1.md) and [acceptance record](docs/acceptance/4.3.1.md).
 
 ## License and credit
 

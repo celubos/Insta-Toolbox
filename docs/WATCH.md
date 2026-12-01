@@ -12,20 +12,17 @@ Watch replaces Friend Watch from 4.6 and 4.7.
 
 ## Where it runs
 
-**Insta Toolbox extension (recommended).** The extension checks in the background whenever Chrome is open, with no Instagram tab needed. It uses your normal Chrome sign-in, and nothing is copied out of Chrome. You get:
+**Insta Toolbox app.** Watch runs in the desktop app for Windows and macOS. The app checks around the clock from the tray, with or without a browser open. You sign in to Instagram yourself, once, in the app's own Instagram window. You get:
 
 - the full dashboard (feed, people, kept messages, log, settings);
-- Windows notifications, the toolbar badge, an optional sound and an optional daily summary;
-- unsent-DM tracking.
+- notifications and an optional daily summary; the window title and the tray show the number of new changes;
+- unsent-DM tracking, which starts after you open your Instagram inbox once in the app's Instagram window.
 
-Setup can also let Chrome keep running in the tray after you close its windows, so checks continue.
+Setup happens in the app. It asks whether Insta Toolbox should start with Windows (open at login on macOS), in the tray. Closing the window keeps the app running. See [installation](INSTALLATION.md#insta-toolbox-app).
 
-**Tampermonkey script (lite).** Watch runs inside an open Instagram tab, one tab at a time, and checks only while that tab is open. A refresh resumes an unfinished read from where it stopped. The lite version tracks follows, stories and post counts. It cannot track unsent DMs: it has no way to learn the IDs Instagram uses for its own DM requests.
+**Tampermonkey script.** The Watch tab explains that Watch runs in the app and links to it. Tampermonkey does not run Watch checks.
 
-**Desktop app (optional).** The desktop app can do two things:
-
-- mirror the history from the extension (Chrome native messaging), with Windows alerts;
-- open Instagram in its own window and run Watch from the tray. You sign in to Instagram inside that window yourself.
+**Chrome extension (advanced, unreleased).** The repository also contains a Chrome extension build of Watch. It checks in the background whenever Chrome is open and can mirror its history to the desktop app. It is not released.
 
 ## How changes are decided
 
@@ -67,11 +64,7 @@ Setup can also let Chrome keep running in the tray after you close its windows, 
 
 ## Privacy
 
-Everything stays on your computer:
-
-- in the extension's local storage;
-- in your userscript storage;
-- or, if you turn the desktop mirror on, in the desktop app's folder.
+Everything stays on your computer, in the app's folder (or, for the extension build, in the extension's local storage).
 
 Watch never posts, follows, likes, sends or marks anything as seen.
 
@@ -82,7 +75,7 @@ Under **Kept**, you choose what is saved for unsent DMs:
 - text plus a small preview of photos;
 - full photo and video copies.
 
-Media copies need a one-time permission for Instagram's media hosts.
+In the extension build, media copies need a one-time permission for Instagram's media hosts.
 
 Retention is your choice. The default keeps the feed until you clear it and the detailed request log for 30 days. Export and Clear are under Settings.
 

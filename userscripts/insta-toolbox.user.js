@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Insta Toolbox
 // @namespace    https://github.com/slaveofsolace/Insta-Toolbox
-// @version      4.7.0
+// @version      5.0.0
 // @description  Mutual Checker, Presence, and DM Unsend on Instagram.
 // @author       @slaveofsolace
 // @homepageURL  https://github.com/slaveofsolace/Insta-Toolbox
@@ -14061,6 +14061,7 @@ function ago(at, now = Date.now()) {
 function personLine(person, now = Date.now()) {
   const status = person.status || {};
   if (status.error) return `${status.error.text} Retrying soon.`;
+  if (status.reading) return `Reading a long list in steps to spare requests (pass ${status.reading.pass}, ${status.reading.seen} accounts so far).`;
   const reads = ['followers', 'following'].map((list) => status[list]).filter(Boolean);
   if (!reads.length) return 'Waiting for the first read.';
   const latest = Math.max(...reads.map((read) => read.at));
@@ -15392,6 +15393,10 @@ async function readList({
   maxPasses = MAX_PASSES,
   maxPagesPerPass = MAX_PAGES_PER_PASS,
   label = list,
+  // Big lists are read one pass per call: the unfinished union is kept in the
+  // checkpoint and the next call adds a pass, so one person's long list never
+  // spends the whole hourly request budget in one go (seen live 2026-12-01).
+  spreadPassesAbove = Infinity,
 }) {
   if (!LIST_TYPES.includes(list)) throw new WatchError('blocked-request', 'Unknown list type.');
   const state = validCheckpoint(checkpoint, userId, list) ? structuredClone(checkpoint) : emptyCheckpoint(userId, list);
@@ -15462,6 +15467,9 @@ async function readList({
     state.pass += 1;
     if (state.pass > maxPasses) break;
     await onCheckpoint(state);
+    if (state.maxServed > spreadPassesAbove) {
+      return { ...result(state, false, 'in-progress'), inProgress: true, nextPass: state.pass };
+    }
     await client.pause(signal);
   }
   await onCheckpoint(null);
@@ -15798,6 +15806,10 @@ const { MAX_LOG, appendEvents, applyEventUpdates, unseenCount } = localModules["
 
 const MINUTE = 60_000;
 const MAX_DM_QUEUE = 10;
+// Lists longer than this are read one pass per job, and their next pass comes
+// back a few minutes later between other people's reads.
+const SPREAD_LIST_ROWS = 500;
+const CONTINUE_AFTER_MS = 5 * MINUTE;
 const KEEP_MODES = new Set(['record', 'text', 'thumbnail', 'media']);
 const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
@@ -15848,6 +15860,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
       list,
       checkpoint: checkpoints[key] || null,
       signal,
+      spreadPassesAbove: SPREAD_LIST_ROWS,
       label: `${subject.isOwner ? 'you' : `@${subject.username}`} ${list}`,
       onCheckpoint: (state) => store.transact(['checkpoints'], ({ checkpoints: doc }) => {
         if (state) doc[key] = state;
@@ -15886,14 +15899,28 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
 
   async function runLists(subject, signal) {
     let failure = null;
+    let inProgress = false;
     for (const list of LIST_TYPES) {
       try {
         const read = await readOneList(subject, list, signal);
+        if (read.inProgress) {
+          inProgress = true;
+          await store.transact(['meta'], ({ meta }) => {
+            meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}),
+              reading: { list, pass: read.nextPass, seen: read.accounts.length, at: now() }, error: null };
+          });
+          continue;
+        }
         let outcome = await applyRead(subject, read);
+        await store.transact(['meta'], ({ meta }) => {
+          const status = meta.personStatus[subject.id];
+          if (status?.reading?.list === list) delete status.reading;
+        });
         await emit(outcome.changed);
         // Someone missing from a whole read: one quick re-read of that list
         // confirms a real unfollow now instead of a whole interval later.
-        if (outcome.newMaybes && read.whole) {
+        // Long lists wait for their next read instead, to spare requests.
+        if (outcome.newMaybes && read.whole && read.served <= SPREAD_LIST_ROWS) {
           await client.pause(signal);
           const again = await readOneList(subject, list, signal);
           outcome = await applyRead(subject, again);
@@ -15910,6 +15937,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
       }
     }
     if (failure) throw failure;
+    return { inProgress };
   }
 
   function scopeFilter(settings) {
@@ -16083,10 +16111,11 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
     await store.transact(['meta'], ({ meta }) => {
       const previous = meta.jobs[job.key] || {};
       const at = now();
-      const retrySoon = outcome !== 'ok' && job.intervalMs > 15 * MINUTE;
+      const retrySoon = outcome !== 'ok' && outcome !== 'in-progress' && job.intervalMs > 15 * MINUTE;
+      const continueSoon = outcome === 'in-progress' && job.intervalMs > CONTINUE_AFTER_MS;
       meta.jobs[job.key] = {
         ...previous,
-        lastRunAt: retrySoon ? at - job.intervalMs + 15 * MINUTE : at,
+        lastRunAt: continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at,
         outcome,
         manualAt: null,
       };
@@ -16166,8 +16195,8 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
         const jobStarted = now();
         try {
           await bindOwner(signal);
-          await runJob(job, signal);
-          await markJob(job, 'ok');
+          const done = await runJob(job, signal);
+          await markJob(job, done?.inProgress ? 'in-progress' : 'ok');
           log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
         } catch (error) {
           const failed = asWatchError(error);
@@ -16270,7 +16299,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
   });
 }
 
-return Object.freeze({ createWatchEngine });
+return Object.freeze({ SPREAD_LIST_ROWS, createWatchEngine });
 })();
 localModules["extension/watch/snapshot.js"] = (() => {
 const { describeEvent } = localModules["extension/watch/change-engine.js"];

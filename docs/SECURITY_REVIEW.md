@@ -105,7 +105,7 @@ Provenance-verified partial comparisons remain visible and downloadable with unc
 
 ## Local app and web delivery
 
-The PWA service worker uses network-first same-origin GET handling, caches only successful same-origin responses, bypasses the HTTP cache for service-worker update checks, and removes earlier cache generations. Version 4.1.4 used `insta-toolbox-v414`; the 4.7.0 preparation uses `insta-toolbox-v470`. Persisted workspace and settings keys are unchanged. Public web/PWA delivery remains on hold at 4.3.1.
+The PWA service worker uses network-first same-origin GET handling, caches only successful same-origin responses, bypasses the HTTP cache for service-worker update checks, and removes earlier cache generations. Version 4.1.4 used `insta-toolbox-v414`; the 5.0.0 preparation uses `insta-toolbox-v500`. Persisted workspace and settings keys are unchanged. Public web/PWA delivery remains on hold at 4.3.1.
 
 The loopback development server accepts only loopback Host headers and serves an explicit asset allowlist. Repository metadata, tests, documentation, and Git internals are not served. Framing protection is sent as HTTP headers because `frame-ancestors` is ineffective in a meta policy.
 
@@ -114,6 +114,8 @@ Running PWA jobs own an `AbortController` and immutable reviewed identity. Disca
 ## Desktop packages
 
 The Windows installer is unsigned. SmartScreen trust is not claimed.
+
+From 5.0.0 the Windows app installs its own updates. The macOS app cannot install an unsigned update, so it links to the download instead.
 
 The universal macOS package is ad-hoc signed, not Developer ID signed or notarized. It currently needs `com.apple.security.cs.disable-library-validation` because the Electron bundle has no Developer ID Team ID. Package QA treats that entitlement as a disclosed exception and rejects other unexpected entitlements. It checks both `arm64` and `x86_64` slices, hardened-runtime flags, bundle contents, icon, signature, archive roots, and exact-app launch.
 
@@ -127,7 +129,7 @@ Historical releases retain their own acceptance records. They are not evidence t
 
 ## Dependencies and supply chain
 
-Runtime application code has no third-party production dependencies. The lockfile keeps major-compatible patched `brace-expansion` releases and executable tests verify their expansion-length bounds.
+The browser surfaces have no third-party production dependencies. The desktop app has one, `electron-updater` 6.8.11 (pinned), for in-app updates. The build tools pin patched `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m). The lockfile keeps major-compatible patched `brace-expansion` releases and executable tests verify their expansion-length bounds.
 
 CI actions are pinned to full commit SHAs. Pull requests receive dependency review; CodeQL runs on pull requests, `main`, and weekly. Dependabot proposes npm and action updates. Release promotion accepts only artifacts from the successful current `main` CI run, rechecks versions and checksums, generates an SBOM, and requests GitHub provenance attestation without rebuilding.
 
@@ -290,9 +292,9 @@ The application is MIT licensed. Source provenance and third-party licenses are 
 
 ## 5.0.0 Watch boundary
 
-Watch replaces Friend Watch. The 4.3.1 extension in `extension/` is unchanged and keeps its own gates. The 5.0 extension is a separate package built from `browser-extension/` by `scripts/build-browser-extension.mjs`.
+Watch replaces Friend Watch and runs in the desktop app. The 4.3.1 extension in `extension/` is unchanged and keeps its own gates. The 5.0 Chrome extension is a separate package built from `browser-extension/` by `scripts/build-browser-extension.mjs`. It stays in the repository and is not released.
 
-### Permissions
+### Chrome extension permissions
 
 | Permission | Status |
 |---|---|
@@ -325,23 +327,34 @@ GraphQL limits:
 - Live testing on 2026-12-01 confirmed that these reads leave chats unread and stories unwatched.
 - The page tokens these reads need (`fb_dtsg`, `lsd`, `csrf_token`) are taken from the home page HTML the worker fetches. Browser storage and request headers are never read.
 
-### The header rule
+### The extension's header rule
 
 Instagram rejects GraphQL that does not look like its own page. One declarativeNetRequest session rule sets `Origin`, `Referer` and `Sec-Fetch-Site` for requests to `www.instagram.com`. Its condition is `initiatorDomains: [<this extension's ID>]`, so page requests are never touched, and no other header is set.
 
-### Learning query IDs
+### Learning query IDs in the extension
 
 `query-learner.js` runs in Instagram's page world. When the page itself requests one of the two allowed queries, it records only the friendly name, `doc_id` and variables. It never reads tokens, headers or answers. The worker accepts these only from `https://www.instagram.com/` senders, and only for allowlisted names.
 
-### Storage, logging and the mirror
+### Extension storage, logging and the mirror
 
 - **Storage.** The worker is the only writer. The request log keeps route, status, timing, size and outcome, never response content.
 - **Desktop mirror.** It receives change summaries only.
 - **Pacing.** Every read counts against an hourly budget. Rate limits pause all reads for 15 minutes, then 1, 3 and 6 hours. Challenges, sign-outs and a different signed-in account stop checks until the user acts.
 
-### Tampermonkey lite
+### The desktop app
 
-The Tampermonkey lite mode runs the same engine in one tab under a Web Lock. It keeps the exact `@grant` list and contains no `fetch(` call of its own; the engine receives the page's fetch. DM tracking stays off, because lite cannot learn query IDs.
+The app runs the same engine, client and allowlist in its main process, on the session of its own Instagram window.
+
+- **Instagram window.** It has its own persistent session (`persist:instagram`). The user signs in inside the window; nothing is copied from Chrome, and the app does not handle a password. Navigation stays on `https://www.instagram.com`; other `https` links open in the system browser. Every permission request is denied, downloads are refused, no preload runs in the page, and Node stays out of the renderer.
+- **Headers.** Requests Watch starts carry a private tag header, a random value made at startup. For those requests alone, and only for `/api/graphql`, the session's header hook removes the tag and sets `Origin`, `Referer` and `Sec-Fetch-Site`. The page's own requests pass through untouched.
+- **Query IDs.** When Instagram's page asks for the DM inbox or a DM thread, the request hook copies the query name, its `doc_id` and its variables from the request body. Nothing else in the body is kept, and the page's requests are never changed or delayed.
+- **Watch window.** The dashboard loads from the app protocol with a narrow preload. IPC is accepted only from that window.
+- **Storage.** JSON files in the app's data folder, written atomically. The request log keeps no response content.
+- **Updates.** `electron-updater` checks GitHub releases when the packaged app starts and every 6 hours, never in an unpackaged run. Release promotion checks `latest.yml` and `latest-mac.yml` for the version, a single package and that package's SHA-512, and refuses blockmaps.
+
+### Tampermonkey
+
+Tampermonkey no longer runs Watch. Its Watch tab shows a card that links to the app, and the engine is not started. The userscript keeps the exact `@grant` list. With the Chrome extension build installed, a Tampermonkey copy stands down.
 
 ## 4.6.0 Friend Watch boundary
 

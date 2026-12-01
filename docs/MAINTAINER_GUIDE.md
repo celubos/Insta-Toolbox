@@ -2,11 +2,14 @@
 
 ## Development focus
 
-Tampermonkey is the active update channel. All other packages are **On hold
-after 4.3.1**: Chrome extension, Windows/macOS desktop and web/PWA. Preserve
+The userscript and the desktop app are the active update channels. From
+5.0.0 the desktop app is the home for Watch and the app version of Live Like
+Me, and it ships with `latest.yml` and `latest-mac.yml` for in-app updates.
+The web/PWA package and the old Chrome extension are **On hold after 4.3.1**;
+the 5.0 Chrome extension build stays in the repository, unreleased. Preserve
 their code, local data and published downloads. Complete the existing
 release gates; do not remove package checks or shared-engine coverage as part
-of this status change. Future feature work focuses on the userscript.
+of this status change.
 
 ## Invariants
 
