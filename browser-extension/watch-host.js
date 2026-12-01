@@ -19,6 +19,18 @@ import { buildSnapshot as sharedBuildSnapshot, statusText as sharedStatusText } 
 import { createWatchStore, unseenCount } from '../extension/watch/store.js';
 
 export const NATIVE_HOST = 'com.insta_toolbox.watch';
+export const RELEASES_API = 'https://api.github.com/repos/slaveofsolace/Insta-Toolbox/releases/latest';
+export const EXTENSION_DOWNLOAD = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox-extension.zip';
+
+export function isNewerVersion(latest, current) {
+  const parse = (value) => String(value || '').replace(/^v/, '').split('.').map((part) => Number(part));
+  const [a, b] = [parse(latest), parse(current)];
+  if (a.length !== 3 || b.length !== 3 || [...a, ...b].some((part) => !Number.isSafeInteger(part) || part < 0)) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index];
+  }
+  return false;
+}
 
 export const TICK_ALARM = 'watch-tick';
 export const SUMMARY_ALARM = 'watch-daily-summary';
@@ -260,6 +272,33 @@ export function createWatchHost({ chrome, fetchImpl, now = Date.now, random = Ma
     return granted;
   }
 
+  // Once a day, ask GitHub for the latest release (no account data is sent).
+  // An unpacked extension cannot update itself, so the dashboard shows how.
+  const updateKey = `watch5:${NAMESPACE}:update`;
+  async function checkForUpdate({ force = false } = {}) {
+    const current = await settings();
+    if (current.updateCheck === false) return null;
+    const saved = (await chrome.storage.local.get(updateKey))[updateKey] || {};
+    if (!force && now() - (saved.checkedAt || 0) < 24 * 60 * MINUTE) return saved;
+    const installed = chrome.runtime.getManifest?.().version || '0.0.0';
+    let next = { ...saved, checkedAt: now() };
+    try {
+      const response = await fetchImpl(RELEASES_API, { credentials: 'omit', cache: 'no-store', headers: { accept: 'application/vnd.github+json' } });
+      if (response.ok) {
+        const release = await response.json();
+        const latest = String(release?.tag_name || '').replace(/^v/, '');
+        if (/^\d+\.\d+\.\d+$/.test(latest)) next = { checkedAt: now(), latest, available: isNewerVersion(latest, installed) };
+      }
+    } catch { /* offline: try again tomorrow */ }
+    await chrome.storage.local.set({ [updateKey]: next });
+    if (next.available && next.latest !== saved.notifiedFor && chrome.notifications?.create) {
+      await chrome.notifications.create('watch-update', { type: 'basic', iconUrl: 'icons/icon-128.png',
+        title: `Insta Toolbox ${next.latest} is available`, message: 'Open Watch to see how to update.' });
+      await chrome.storage.local.set({ [updateKey]: { ...next, notifiedFor: next.latest } });
+    }
+    return next;
+  }
+
   // Overlapping calls (alarm, Check now, a new person) share one run.
   let ticking = null;
   function tick() {
@@ -274,6 +313,7 @@ export function createWatchHost({ chrome, fetchImpl, now = Date.now, random = Ma
       const result = await engine.tick({ maxJobs: 6, maxMs: 4 * MINUTE });
       await keepMedia().catch(() => 0);
       await pruneDaily().catch(() => {});
+      await checkForUpdate().catch(() => null);
       return result;
     } finally {
       clearInterval(keepAlive);
@@ -286,8 +326,11 @@ export function createWatchHost({ chrome, fetchImpl, now = Date.now, random = Ma
   const commands = {
     snapshot: async () => {
       const permissions = await reconcilePermissions();
-      return { ...(await buildSnapshot(store, { now: now() })), permissions };
+      const saved = (await chrome.storage.local.get(updateKey))[updateKey] || {};
+      const update = { version: chrome.runtime.getManifest?.().version || '', latest: saved.latest || '', available: Boolean(saved.available), download: EXTENSION_DOWNLOAD };
+      return { ...(await buildSnapshot(store, { now: now() })), permissions, update };
     },
+    checkForUpdate: () => checkForUpdate({ force: true }),
     checkNow: async () => { await engine.checkNow(); void tick(); return true; },
     addPerson: async ({ id, username }) => { const person = await engine.addPerson({ id, username }); void tick(); return person; },
     removePerson: ({ id }) => engine.removePerson(id),
@@ -406,6 +449,11 @@ export function createWatchHost({ chrome, fetchImpl, now = Date.now, random = Ma
     });
     chrome.notifications?.onClicked?.addListener((id) => {
       if (!id.startsWith('watch-')) return;
+      if (id === 'watch-update') {
+        void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html#settings') });
+        chrome.notifications.clear(id);
+        return;
+      }
       void chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html#feed') });
       chrome.notifications.clear(id);
       notifyTargets.delete(id);

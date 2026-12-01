@@ -87,6 +87,9 @@
   const claimId = 'insta-toolbox-userscript-claim';
   if (!document.documentElement
     || document.getElementById(extensionRootId)
+    // The Insta Toolbox extension includes this toolbox; with it installed,
+    // a Tampermonkey copy stands down so Watch never runs twice.
+    || (document.documentElement.dataset.instaToolboxExtension === 'active' && !globalThis.__instaToolboxHost)
     || document.getElementById(rootId)
     || document.getElementById(claimId)) return;
 
@@ -12191,7 +12194,7 @@ function mountPresenceSessionPanel({
     .presence-session .presence-live-options{display:grid;grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;border:1px solid var(--insta-toolbox-line);border-radius:10px;background:var(--insta-toolbox-bg-sunken)}
     .presence-session .presence-controls{display:flex;flex-wrap:wrap;gap:8px}
     .presence-session .presence-controls .button{flex:1 1 132px;white-space:normal}
-    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border-left:3px solid var(--insta-toolbox-accent);background:var(--insta-toolbox-bg-sunken);border-radius:0 8px 8px 0}
+    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border:1px solid color-mix(in srgb,var(--insta-toolbox-accent) 35%,var(--insta-toolbox-line));background:var(--insta-toolbox-bg-sunken);border-radius:8px}
     .presence-session .presence-status strong,.presence-session .presence-status span{overflow-wrap:anywhere}
     .presence-session .presence-status span{font-size:12px;line-height:1.5;color:var(--insta-toolbox-muted,var(--insta-toolbox-text))}
     .presence-session .presence-results{list-style:none;display:grid;gap:8px;margin:0;padding:0}
@@ -14066,6 +14069,20 @@ function personLine(person, now = Date.now()) {
   return `${counts} · read ${ago(latest, now)}${partial}`;
 }
 
+// The maybe tag already says "maybe"; links go inline on each @username.
+function eventParts(event) {
+  const text = event.status === 'maybe' ? String(event.text || '').replace(/^Maybe:\s*/, '') : String(event.text || '');
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(/@([a-z0-9._]{1,30})/g)) {
+    if (match.index > last) parts.push({ text: text.slice(last, match.index) });
+    parts.push({ username: match[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
 function visibleEvents(events) {
   return events.filter((event) => event.status !== 'dropped').slice().reverse();
 }
@@ -14087,7 +14104,7 @@ const STYLE = `
 .wt-text a{color:inherit}
 .wt-meta{grid-column:1;color:var(--insta-toolbox-text-muted);font-size:11px}
 .wt-chip{display:inline-block;margin-right:6px;padding:1px 7px;border-radius:999px;border:1px solid currentColor;color:var(--insta-toolbox-accent);font-size:10px;font-weight:750}
-.wt-quote{grid-column:1/-1;margin:4px 0 0;padding:6px 8px;border-left:3px solid var(--insta-toolbox-line);color:var(--insta-toolbox-text-muted);overflow-wrap:anywhere}
+.wt-quote{grid-column:1/-1;margin:4px 0 0;padding:6px 8px;border:1px solid var(--insta-toolbox-line);border-radius:8px;color:var(--insta-toolbox-text-muted);overflow-wrap:anywhere}
 .wt-item .button{grid-row:1/span 2;grid-column:2;min-height:44px;padding:4px 10px;font-size:12px}
 .wt-add{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:10px}
 .wt-add input{min-height:44px;min-width:0}
@@ -14134,6 +14151,12 @@ function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onU
   const liteNote = create('p', 'Watch is running in this tab, so it checks only while Instagram is open. '
     + 'The Insta Toolbox extension checks in the background with no tab open, and also catches unsent DMs.', 'wt-note');
   liteNote.dataset.role = 'watch-lite-note';
+  const getExtension = create('a', 'How to add the extension');
+  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-extension';
+  getExtension.target = '_blank';
+  getExtension.rel = 'noopener noreferrer';
+  liteNote.append(document.createTextNode(' '), getExtension);
+  statusLine.hidden = true;
   hero.append(title, statusLine, actions, liteNote);
 
   const feedCard = create('section', '', 'card');
@@ -14194,9 +14217,8 @@ function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onU
       item.dataset.unseen = String(!event.seen);
       const text = create('span', '', 'wt-text');
       if (event.status === 'maybe') text.append(create('span', 'maybe', 'wt-chip'));
-      text.append(document.createTextNode(event.text));
+      for (const part of eventParts(event)) text.append(part.username ? profileLink(part.username) : document.createTextNode(part.text));
       const meta = create('span', ago(event.at, now()), 'wt-meta');
-      if (event.account?.username) { meta.append(document.createTextNode(' · ')); meta.append(profileLink(event.account.username)); }
       item.append(text, meta);
       if (event.type === 'dm' && typeof event.message?.text === 'string' && event.message.text) {
         item.append(create('blockquote', event.message.text, 'wt-quote'));
@@ -14294,7 +14316,7 @@ function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onU
   });
 }
 
-return Object.freeze({ ago, personLine, visibleEvents, mountWatchPanel });
+return Object.freeze({ ago, personLine, eventParts, visibleEvents, mountWatchPanel });
 })();
 localModules["extension/watch/errors.js"] = (() => {
 
@@ -15441,6 +15463,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   alerts: Object.freeze({ notification: true, badge: true, sound: false, dailySummary: false, summaryHour: 20 }),
   runWhenChromeClosed: false,
   desktopMirror: false,
+  updateCheck: true,
 });
 
 function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {

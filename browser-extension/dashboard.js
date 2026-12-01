@@ -258,8 +258,6 @@ function noteNode(effect) {
 }
 
 function trackControls(ctx) {
-  const watchFor = el('fieldset', { class: 'field-group' }, el('legend', {}, 'Watch for'),
-    M.TRACK_OPTIONS.map((option) => checkField(ctx, `track.${option.key}`, option.label, option.hint)));
   const threads = () => state.snapshot?.threads || [];
   const scope = radioGroup(ctx, 'dmScope', 'Which chats', M.DM_SCOPE_OPTIONS, {
     disabled: { chosen: () => (threads().length ? '' : M.TEXT.noThreads) },
@@ -272,7 +270,13 @@ function trackControls(ctx) {
   });
   ctx.effects.push(ready.effect);
   const dms = ctx.when(el('div', { class: 'nested' }, scope, chooser, ready.node), () => ctx.get('track.dms') === true);
-  return [watchFor, dms];
+  // The chat choice sits right under "Unsent DMs", the option it belongs to.
+  const fields = [];
+  for (const option of M.TRACK_OPTIONS) {
+    fields.push(checkField(ctx, `track.${option.key}`, option.label, option.hint));
+    if (option.key === 'dms') fields.push(dms);
+  }
+  return [el('fieldset', { class: 'field-group' }, el('legend', {}, 'Watch for'), fields)];
 }
 
 function threadChooser(ctx) {
@@ -416,7 +420,7 @@ function createPicker() {
       return;
     }
     const typed = input.value.trim().length > 0;
-    const matches = M.searchDirectory(directory, input.value, { exclude: watched, limit: typed ? 20 : 8 });
+    const matches = M.searchDirectory(directory, input.value, { exclude: watched, limit: typed ? 20 : 5 });
     let words = `${M.plural(directory.length, 'account')} to pick from.`;
     if (!matches.length) words += ' No match.';
     else if (!typed) words += ' Type a name to find someone.';
@@ -585,7 +589,20 @@ checkNowButton.addEventListener('click', async () => {
   scheduleRefresh(DEBOUNCE_MS);
 });
 
+function renderUpdate(snap) {
+  const banner = byId('update');
+  const update = snap.update;
+  banner.hidden = !update?.available;
+  if (!update?.available) return;
+  byId('update-title').textContent = `Insta Toolbox ${update.latest} is available (you have ${update.version}).`;
+  const link = byId('update-download');
+  if (/^https:\/\/github\.com\//.test(update.download)) link.href = update.download;
+}
+
 function renderHeader(snap) {
+  renderUpdate(snap);
+  // Setup is one focused flow: no section tabs and no Check now until it is done.
+  document.body.classList.toggle('is-setup', !snap.meta.setupDone);
   setStatus(snap.statusText || '', snap.meta.status?.state || 'setting-up');
   const unseen = Number(snap.meta.unseen) || 0;
   unseenBadge.hidden = unseen === 0;
@@ -644,10 +661,46 @@ markSeenButton.addEventListener('click', async () => {
 
 let tipCounter = 0;
 
+// One drawn icon per kind of change (24px grid, 1.75 stroke).
+const ICON_PATHS = {
+  added: ['M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z', 'M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6', 'M19 8v6', 'M16 11h6'],
+  removed: ['M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z', 'M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6', 'M16 11h6'],
+  maybe: ['M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z', 'M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6', 'M16.5 9.5a2.5 2.5 0 1 1 3.2 2.4c-.5.2-.7.6-.7 1.1v.5', 'M19 16.5v.01'],
+  back: ['M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z', 'M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6', 'M16 11.5l2 2 4-4'],
+  renamed: ['M4 20h4L18.5 9.5a2.8 2.8 0 0 0-4-4L4 16v4Z', 'M13.5 6.5l4 4'],
+  unsent: ['M4 5.5h16v10.5H9.5L4 20V5.5Z', 'M3 3l18 18'],
+  story: ['M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16Z', 'M9 12h6'],
+  posts: ['M4.5 4.5h6v6h-6z', 'M13.5 4.5h6v6h-6z', 'M4.5 13.5h6v6h-6z', 'M14 16.5h5'],
+};
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function eventIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'event-icon-svg');
+  for (const d of ICON_PATHS[kind] || ICON_PATHS.added) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return el('span', { class: 'event-icon', dataset: { kind } }, svg);
+}
+
+function eventTextNode(event, unseen) {
+  const node = el('p', { class: 'event-text' });
+  if (unseen) node.append(el('span', { class: 'visually-hidden' }, 'New: '));
+  for (const part of M.splitMentions(M.eventDisplayText(event))) {
+    node.append(part.username ? profileLink(part.username, `link:${event.id}:${part.username}`) : document.createTextNode(part.text));
+  }
+  return node;
+}
+
 function eventRow(event, { withDate = false } = {}) {
   const unseen = event.seen === false;
   const row = el('li', { class: `event${unseen ? ' is-unseen' : ''}${event.status === 'maybe' ? ' is-maybe' : ''}` });
-  row.append(el('p', { class: 'event-text' }, unseen ? el('span', { class: 'visually-hidden' }, 'New: ') : null, event.text || ''));
+  const body = el('div', { class: 'event-body' });
+  row.append(eventIcon(M.eventKind(event)), body);
+  body.append(eventTextNode(event, unseen));
   const meta = el('div', { class: 'event-meta' },
     el('time', { datetime: isoTime(event.at) }, withDate ? M.formatWhen(event.at) : M.formatTime(event.at)));
   if (event.status === 'maybe') {
@@ -659,11 +712,10 @@ function eventRow(event, { withDate = false } = {}) {
     );
   }
   if (event.imported) meta.append(el('span', { class: 'chip' }, 'From 4.7'));
-  for (const name of M.eventPeople(event)) meta.append(profileLink(name, `link:${event.id}:${name}`));
-  row.append(meta);
+  body.append(meta);
   const kept = M.keptText(event);
-  if (kept !== null) row.append(el('blockquote', { class: 'kept-text' }, kept));
-  if (event.type === 'dm' && event.message?.hasMedia) row.append(keptMediaFigure(event.message.id));
+  if (kept !== null) body.append(el('blockquote', { class: 'kept-text' }, kept));
+  if (event.type === 'dm' && event.message?.hasMedia) body.append(keptMediaFigure(event.message.id));
   return row;
 }
 
@@ -732,7 +784,7 @@ function personCard(person) {
   const card = el('li', { class: 'card person' },
     el('h3', { class: 'card-title' }, profileLink(person.username, `person:${person.id}`), person.isOwner ? el('span', { class: 'chip' }, 'You') : null),
     el('p', { class: 'counts' }, summary.countsText),
-    summary.reads.map((line) => el('p', { class: 'muted small' }, line)),
+    summary.readText ? el('p', { class: 'muted small' }, summary.readText) : null,
     summary.partialNote ? el('p', { class: 'muted small' }, summary.partialNote) : null,
     summary.errorText ? el('p', { class: 'error-text small' }, summary.errorText) : null,
     summary.unavailableText ? el('p', { class: 'warn-text small' }, summary.unavailableText) : null);
@@ -874,6 +926,8 @@ function buildSettings() {
   });
 
   const desktop = checkField(ctx, 'desktopMirror', 'Send changes to the Insta Toolbox desktop app', M.TEXT.desktopNeedsApp);
+  const updates = checkField(ctx, 'updateCheck', 'Check for a new version once a day',
+    'Asks GitHub for the latest release number. Nothing about you or your account is sent.');
   const perHour = numberField(ctx, 'requestsPerHour', 'Most requests per hour', {
     min: M.REQUESTS_PER_HOUR.min,
     max: M.REQUESTS_PER_HOUR.max,
@@ -890,6 +944,7 @@ function buildSettings() {
     settingsBlock('Requests to Instagram', perHour),
     settingsBlock('After Chrome closes', backgroundControls(ctx)),
     settingsBlock('Desktop app', desktop),
+    settingsBlock('Updates', updates),
     settingsBlock('Your data',
       el('div', { class: 'field' }, exportButton, el('span', { class: 'hint' }, 'A JSON file with every change, list and setting.')),
       createImportControl()),
@@ -921,6 +976,7 @@ const wizard = {
   error: byId('wizard-error'),
   back: byId('wizard-back'),
   next: byId('wizard-next'),
+  quick: byId('wizard-quick'),
 };
 
 function wizardContext() {
@@ -1040,6 +1096,8 @@ function buildWizardStep() {
   wizard.body.replaceChildren(...stepContent(step.id, ctx));
   wizard.back.disabled = index === 0;
   wizard.next.textContent = index === total - 1 ? 'Finish' : 'Next';
+  // After the account and people, everything else has a recommended default.
+  wizard.quick.hidden = index < 1 || index === total - 1;
   showWizardError('');
   ctx.sync();
 }
@@ -1068,19 +1126,37 @@ wizard.next.addEventListener('click', async () => {
     }
   }
   if (state.wizard.step < M.WIZARD_STEPS.length - 1) { goToStep(state.wizard.step + 1); return; }
+  await finishWizard();
+});
+
+wizard.quick.addEventListener('click', async () => {
+  const step = M.WIZARD_STEPS[state.wizard.step];
+  const check = M.validateWizardStep(step.id, state.wizard.draft, wizardContext());
+  if (!check.ok) { showWizardError(check.message); return; }
+  // Thumbnails are recommended; their image permission is asked inside this click.
+  if (M.MEDIA_KEEP_MODES.includes(state.wizard.draft.keep)) {
+    const gated = await permissionGate('keep', state.wizard.draft.keep);
+    state.wizard.draft = M.setPath(state.wizard.draft, 'keep', gated.value);
+  }
+  await finishWizard();
+});
+
+async function finishWizard() {
   const all = M.validateWizard(state.wizard.draft, wizardContext());
   if (!all.ok) { goToStep(all.step); showWizardError(all.message); return; }
   wizard.next.disabled = true;
+  wizard.quick.disabled = true;
   let answer = await send('updateSettings', { patch: M.buildSettingsPatch(state.wizard.draft) });
   if (answer.ok) answer = await send('completeSetup');
   wizard.next.disabled = false;
+  wizard.quick.disabled = false;
   if (!answer.ok) { showWizardError(answer.error); return; }
   state.wizard = { step: 0, draft: null, ctx: null };
   announce('Setup is done. Watch is starting its first check.');
   state.signatures = {};
   go('feed');
   await refresh();
-});
+}
 
 function renderSetup(snap, entered) {
   if (!state.wizard.draft) {

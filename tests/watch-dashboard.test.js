@@ -250,7 +250,7 @@ test('requests show only when asked for, and dropped maybes always show', () => 
   assert.deepEqual(exported.droppedMaybes, [{ at: at(1, 9, 30), text: 'Maybe dropped: @sam unfollowed you' }]);
 });
 
-test('people cards say what was read and whether it was whole', () => {
+test('people cards say when someone was read and whether a read was partial', () => {
   const summary = personSummary({
     ...alex,
     counts: { followers: 1204, following: null },
@@ -261,13 +261,13 @@ test('people cards say what was read and whether it was whole', () => {
     },
   }, { now: NOW, locale: 'en-US' });
   assert.equal(summary.countsText, '1,204 followers · at least 310 following');
-  assert.deepEqual(summary.reads, [
-    'Followers read 5 min ago, whole.',
-    'Following read 1 hour ago, partial: Instagram held some accounts back.',
-  ]);
+  assert.equal(summary.readText, 'Read 5 min ago.');
   assert.equal(summary.errorText, 'Following: Network error. Will retry.');
-  assert.match(summary.partialNote, /never marks anyone as removed/);
-  assert.equal(personSummary({ ...alex, counts: {}, status: null }).countsText, 'Not read yet.');
+  assert.equal(summary.partialNote, 'Following was a partial read (Instagram held some accounts back), so nobody is marked as removed from it.');
+  assert.equal(personSummary({ ...alex, counts: {}, status: null }).countsText, 'Waiting for the first read.');
+  const failedFirst = personSummary({ ...alex, counts: {}, status: { error: { list: 'followers', text: 'Instagram asked to slow down.' } } });
+  assert.equal(failedFirst.countsText, '', 'an error replaces "waiting" instead of contradicting it');
+  assert.equal(failedFirst.errorText, 'Followers: Instagram asked to slow down. Will retry.');
 });
 
 test('picking people searches the directory and skips anyone watched', () => {

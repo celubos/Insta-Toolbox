@@ -56,7 +56,8 @@
   }
 
   function describe(event) {
-    if (event.text) return event.text;
+    // The Maybe tag already says "maybe".
+    if (event.text) return event.status === 'maybe' ? event.text.replace(/^Maybe:\s*/, '') : event.text;
     return [event.type, event.change].filter(Boolean).join(' ') || 'Change';
   }
 
@@ -74,7 +75,8 @@
     if (event.status === 'maybe') tags.push(el('span', { className: 'tag maybe', text: 'Maybe' }));
     if (event.status === 'dropped') tags.push(el('span', { className: 'tag dropped', text: 'Did not happen' }));
     if (event.list) tags.push(el('span', { className: 'tag', text: event.list === 'followers' ? 'Followers' : 'Following' }));
-    tags.push(el('span', { className: 'tag', text: event.source === 'app' ? 'This app' : 'Chrome' }));
+    // Most changes come from Chrome; only mark the ones this app found itself.
+    if (event.source === 'app') tags.push(el('span', { className: 'tag', text: 'This app' }));
     item.append(el('p', { className: 'meta' }, tags));
     return item;
   }

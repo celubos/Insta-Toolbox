@@ -36,6 +36,13 @@
   </header>
 
   <main id="main" tabindex="-1">
+    <section class="update" id="update" hidden aria-labelledby="update-title">
+      <h2 class="update-title" id="update-title"></h2>
+      <ol class="update-steps">
+        <li><a id="update-download" target="_blank" rel="noopener noreferrer">Download the update</a> and extract it over your Insta Toolbox folder.</li>
+        <li>Open <span class="mono">chrome://extensions</span> and select the reload arrow on Insta Toolbox. Your Watch data stays.</li>
+      </ol>
+    </section>
     <section class="panel" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
       <div class="wizard">
         <p class="step-count" id="wizard-count">Step 1 of 10</p>
@@ -48,6 +55,7 @@
           <button type="button" class="btn" id="wizard-back">Back</button>
           <button type="button" class="btn primary" id="wizard-next">Next</button>
         </div>
+        <button type="button" class="btn btn-quiet wizard-quick" id="wizard-quick" hidden>Finish now with the recommended settings</button>
       </div>
     </section>
 

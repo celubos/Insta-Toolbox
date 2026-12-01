@@ -92,6 +92,9 @@ const singletonGuardStart = `(async () => {
   const claimId = 'insta-toolbox-userscript-claim';
   if (!document.documentElement
     || document.getElementById(extensionRootId)
+    // The Insta Toolbox extension includes this toolbox; with it installed,
+    // a Tampermonkey copy stands down so Watch never runs twice.
+    || (document.documentElement.dataset.instaToolboxExtension === 'active' && !globalThis.__instaToolboxHost)
     || document.getElementById(rootId)
     || document.getElementById(claimId)) return;
 

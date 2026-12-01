@@ -275,3 +275,43 @@ test('settings that need a permission Chrome no longer grants are turned off', a
   assert.equal(snapshot.meta.settings.desktopMirror, false, 'the mirror cannot run without native messaging');
   assert.equal(snapshot.meta.settings.runWhenChromeClosed, true);
 });
+
+test('the extension notices a newer release once a day and shows how to update', async () => {
+  const { isNewerVersion, RELEASES_API } = await import('../browser-extension/watch-host.js');
+  assert.equal(isNewerVersion('5.0.1', '5.0.0'), true);
+  assert.equal(isNewerVersion('v5.1.0', '5.0.9'), true);
+  assert.equal(isNewerVersion('5.0.0', '5.0.0'), false);
+  assert.equal(isNewerVersion('4.9.9', '5.0.0'), false);
+  assert.equal(isNewerVersion('5.0', '5.0.0'), false);
+  const { chrome, calls } = fakeChrome();
+  const base = fakeFetch({});
+  const asked = [];
+  const fetchImpl = async (href, init) => {
+    if (href === RELEASES_API) {
+      asked.push(init);
+      return { ok: true, status: 200, json: async () => ({ tag_name: 'v5.1.0', html_url: 'https://github.com/x/y/releases/tag/v5.1.0' }) };
+    }
+    return base.fetchImpl(href, init);
+  };
+  let clock = Date.UTC(2026, 11, 2, 9);
+  const host = createWatchHost({ chrome, fetchImpl, now: () => clock });
+  await host.tick();
+  await host.tick();
+  assert.equal(asked.length, 1, 'once a day, not every tick');
+  assert.equal(asked[0].credentials, 'omit', 'nothing about the browser session is sent');
+  const snapshot = (await host.handleMessage({ type: 'watch:command', command: 'snapshot' }, {})).value;
+  assert.deepEqual({ ...snapshot.update, download: undefined }, { version: '5.0.0', latest: '5.1.0', available: true, download: undefined });
+  assert.match(snapshot.update.download, /^https:\/\/github\.com\/.+\/insta-toolbox-extension\.zip$/);
+  assert.equal(calls.notifications.filter((note) => note.id === 'watch-update').length, 1);
+  clock += 25 * 60 * 60_000;
+  await host.engine.updateSettings({ updateCheck: false });
+  await host.tick();
+  assert.equal(asked.length, 1, 'turned off: no request');
+});
+
+test('with the extension installed, a Tampermonkey copy stands down', async () => {
+  const relay = await readFile(new URL('../browser-extension/page-relay.js', import.meta.url), 'utf8');
+  assert.match(relay, /document\.documentElement\.dataset\.instaToolboxExtension = 'active'/);
+  const userscript = await readFile(new URL('../userscripts/insta-toolbox.user.js', import.meta.url), 'utf8');
+  assert.match(userscript, /document\.documentElement\.dataset\.instaToolboxExtension === 'active' && !globalThis\.__instaToolboxHost/);
+});

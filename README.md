@@ -16,9 +16,18 @@ ______________
 
 ## New User Steps: Install in about a <ins>minute<ins>
 
+Pick one way. Both give you the whole toolbox:
+
+- **Any browser (Chrome, Edge, Brave, Firefox, Safari):** the Tampermonkey script, below. Watch checks while an Instagram tab is open.
+- **Chrome, Edge or Brave, with Watch in the background:** the [Insta Toolbox extension](docs/INSTALLATION.md#insta-toolbox-extension). Watch keeps checking with no Instagram tab open and catches unsent DMs. It takes about two minutes.
+
+If you install both, the extension takes over by itself, so nothing runs twice.
+
+### Tampermonkey, in any browser
+
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
 
-2. In Chrome, open `chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo`. Turn on **Allow User Scripts**.
+2. **Chrome, Edge or Brave only:** open Tampermonkey's details in your browser's extensions page (`chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo` in Chrome). Turn on **Allow User Scripts**. Firefox and Safari skip this step.
 
    ![Tampermonkey details page showing the Allow User Scripts switch](docs/media/install/01-allow-user-scripts.png)
 

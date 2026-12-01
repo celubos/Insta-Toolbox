@@ -3,6 +3,9 @@
 // - notes when you confirm an Unfollow on Instagram, so Watch can say
 //   "you unfollowed" instead of "they removed you or you unfollowed elsewhere".
 (() => {
+  // Tells a Tampermonkey copy of Insta Toolbox that the extension is here, so
+  // only one toolbox (and one Watch) runs on the page.
+  try { document.documentElement.dataset.instaToolboxExtension = 'active'; } catch { /* no document yet */ }
   const send = (message) => { try { chrome.runtime.sendMessage(message).catch?.(() => {}); } catch { /* extension reloaded */ } };
   window.addEventListener('message', (event) => {
     const data = event.data;

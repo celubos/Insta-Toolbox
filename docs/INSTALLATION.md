@@ -16,7 +16,7 @@ Tampermonkey is the quickest way to put the toolbox on Instagram. Desktop and we
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
 
-2. In Chrome, open `chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo`. Turn on **Allow User Scripts**.
+2. **Chrome, Edge or Brave:** open your browser's extensions page and select **Details** on Tampermonkey. Turn on **Allow User Scripts**. In Chrome, this page is `chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo`. Firefox and Safari skip this step.
 
    On Chrome 138 and newer, this is a separate permission from the script's
    enabled switch. An installed, enabled script cannot run until this permission
@@ -59,23 +59,36 @@ Tampermonkey checks the stable release URL in the script metadata. To update imm
 
 Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**. Clear storage for `instagram.com` only if you also intend to remove locally saved overlay preferences and data.
 
-## Chrome extension (5.0, recommended for Watch)
+## Insta Toolbox extension
 
-The extension runs everything the Tampermonkey script does, plus [Watch](WATCH.md), which checks in the background with no Instagram tab open. Use either the extension or the Tampermonkey script, not both. If both are installed, only the first to load shows the toolbox.
+For Chrome, Edge, Brave and other Chromium browsers. The extension runs everything the Tampermonkey script does, plus [Watch](WATCH.md) in the background: checks continue with no Instagram tab open, and unsent DMs are caught. If the Tampermonkey script is also installed, it stands down by itself, so nothing runs twice.
 
-1. [Download the extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox-extension.zip).
-2. Verify its SHA-256 checksum as described below.
-3. Extract the ZIP to a permanent folder.
-4. Open `chrome://extensions` and turn on **Developer mode** (top right).
-5. Select **Load unpacked** and choose the extracted folder.
-6. The Watch setup opens in a new tab. Follow its steps, then open or reload Instagram.
+1. [Download the extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox-extension.zip). Optionally, verify its SHA-256 checksum as described below.
+2. Extract it to a folder you will keep, for example `Documents\Insta Toolbox`.
+3. Open your browser's extensions page and turn on **Developer mode**:
 
-Chrome does not load an unpacked extension directly from the ZIP, so keep the extracted folder in place while the extension is installed.
+   | Browser | Extensions page | Where Developer mode is |
+   |---|---|---|
+   | Chrome | `chrome://extensions` | Top right |
+   | Edge | `edge://extensions` | Left side |
+   | Brave | `brave://extensions` | Top right |
 
-An unpacked extension cannot update itself. When a new release comes out:
+4. Select **Load unpacked** and choose the extracted folder.
 
-1. Download and extract the new ZIP over the same folder.
-2. Select the reload arrow on the extension's card in `chrome://extensions`.
+Watch setup opens in a new tab:
+
+- Sign in to Instagram in the same browser if you are not already.
+- Pick the people to watch.
+- Select **Finish now with the recommended settings**, or go through the remaining steps to choose your own.
+
+That is all. The toolbox appears on Instagram as usual.
+
+**Keep the folder.** Browsers load an unpacked extension from its folder, so keep that folder in place while the extension is installed.
+
+**Updates.** An unpacked extension cannot update itself, so Watch checks GitHub once a day and shows a note in its dashboard when a new version is out. To update:
+
+1. Extract the new ZIP over the same folder.
+2. Select the reload arrow on Insta Toolbox in the extensions page.
 
 Your Watch data stays.
 

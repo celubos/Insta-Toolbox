@@ -306,6 +306,36 @@ export function eventPeople(event) {
   return names;
 }
 
+// What kind of change a row shows, for its icon.
+export function eventKind(event) {
+  if (event?.type === 'dm') return 'unsent';
+  if (event?.type === 'story') return 'story';
+  if (event?.type === 'post') return 'posts';
+  if (event?.type === 'account') return 'back';
+  if (event?.change === 'renamed') return 'renamed';
+  if (event?.status === 'maybe') return 'maybe';
+  return event?.change === 'added' ? 'added' : 'removed';
+}
+
+// The row text: the maybe tag already says "maybe", so the prefix goes.
+export function eventDisplayText(event) {
+  const text = String(event?.text || '');
+  return event?.status === 'maybe' ? text.replace(/^Maybe:\s*/, '') : text;
+}
+
+// Splits text into plain parts and @username mentions (for inline links).
+export function splitMentions(text) {
+  const parts = [];
+  let last = 0;
+  for (const match of String(text || '').matchAll(/@([a-z0-9._]{1,30})/g)) {
+    if (match.index > last) parts.push({ text: text.slice(last, match.index) });
+    parts.push({ username: match[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < String(text || '').length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
 export function keptText(event) {
   if (event?.type !== 'dm' || !event.message) return null;
   const text = event.message.text;
@@ -340,7 +370,11 @@ export function searchDirectory(directory, query = '', { exclude = [], limit = 2
   const rows = (Array.isArray(directory) ? directory : [])
     .filter((entry) => entry && entry.id && cleanUsername(entry.username) && !skip.has(entry.id));
   const matched = needle ? rows.filter((entry) => entry.username.toLowerCase().includes(needle)) : rows;
-  const rank = (entry) => (needle && entry.username.toLowerCase().startsWith(needle) ? 0 : 1);
+  // Typed: names that start with the text first. Untyped: mutual follows
+  // first, since those are most likely the friends worth watching.
+  const rank = (entry) => (needle
+    ? (entry.username.toLowerCase().startsWith(needle) ? 0 : 1)
+    : (entry.followers && entry.following ? 0 : 1));
   return [...matched]
     .sort((a, b) => rank(a) - rank(b) || a.username.localeCompare(b.username))
     .slice(0, limit);
@@ -397,19 +431,17 @@ export function personSummary(person, { now = Date.now(), locale = undefined } =
     if (!Number.isFinite(read?.count)) return null;
     return `${read.whole ? '' : 'at least '}${read.count.toLocaleString(locale)} ${listWord(list, read.count)}`;
   }).filter(Boolean);
-  const reads = LISTS.filter((list) => Number.isFinite(status[list]?.at)).map((list) => {
-    const read = status[list];
-    const when = `${listTitle(list)} read ${formatAgo(read.at, now)}`;
-    if (read.whole) return `${when}, whole.`;
-    const why = PARTIAL_WORDS[read.reason];
-    return `${when}, partial${why ? `: ${why}` : ''}.`;
-  });
-  const partial = LISTS.some((list) => status[list] && status[list].whole === false);
+  const times = LISTS.map((list) => status[list]?.at).filter(Number.isFinite);
+  const readText = times.length ? `Read ${formatAgo(Math.max(...times), now)}.` : '';
+  const partialList = LISTS.find((list) => status[list] && status[list].whole === false);
+  const why = partialList ? PARTIAL_WORDS[status[partialList].reason] : '';
   const error = status.error;
   return {
-    countsText: counts.length ? counts.join(' · ') : 'Not read yet.',
-    reads,
-    partialNote: partial ? 'A partial read never marks anyone as removed.' : '',
+    countsText: counts.length ? counts.join(' · ') : (error?.text ? '' : 'Waiting for the first read.'),
+    readText,
+    partialNote: partialList
+      ? `${listTitle(partialList)} was a partial read${why ? ` (${why})` : ''}, so nobody is marked as removed from it.`
+      : '',
     errorText: error?.text ? `${LISTS.includes(error.list) ? `${listTitle(error.list)}: ` : ''}${error.text} Will retry.` : '',
     unavailableText: status.profile?.exists === false ? 'Instagram says this account is not available.' : '',
   };
@@ -482,6 +514,7 @@ export function buildSettingsPatch(choices = {}) {
     patch.dmChosen = [...new Set(choices.dmChosen.map(String).filter((id) => /^[A-Za-z0-9_:-]{1,64}$/.test(id)))];
   }
   if (KEEP_MODES.includes(choices.keep)) patch.keep = choices.keep;
+  if (isBool(choices.updateCheck)) patch.updateCheck = choices.updateCheck;
   if (isBool(choices.uncapped)) patch.uncapped = choices.uncapped;
   const perHour = toInt(choices.requestsPerHour);
   if (perHour !== null && perHour >= REQUESTS_PER_HOUR.min && perHour <= REQUESTS_PER_HOUR.max) patch.requestsPerHour = perHour;

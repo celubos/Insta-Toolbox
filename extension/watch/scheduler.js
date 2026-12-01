@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   alerts: Object.freeze({ notification: true, badge: true, sound: false, dailySummary: false, summaryHour: 20 }),
   runWhenChromeClosed: false,
   desktopMirror: false,
+  updateCheck: true,
 });
 
 export function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {
