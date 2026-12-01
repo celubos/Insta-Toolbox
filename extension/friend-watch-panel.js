@@ -359,6 +359,9 @@ export function mountFriendWatchPanel({
     startWatching.hidden = snapshot.running || !snapshot.available || state?.enabled === true;
     check.className = startWatching.hidden ? 'button primary big' : 'button quiet';
     check.textContent = state?.lastRunAt || state?.enabled ? 'Check now' : 'Check once';
+    // While it is off, Start watching is the one way to turn it on; the
+    // switch appears once it is on, to turn it off again.
+    auto.label.hidden = !state?.enabled;
     if (state) {
       auto.input.checked = state.enabled;
       interval.value = String(state.intervalMinutes);

@@ -4109,6 +4109,15 @@
   if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
     const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
     const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
+    // Only one Instagram tab runs a check; the others redraw when it saves.
+    const friendWatchListeners = new Set();
+    const listenForFriendWatch = (accountKey) => {
+      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
+      friendWatchListeners.add(accountKey);
+      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
+        if (remote) friendWatchPanel?.render();
+      });
+    };
     friendWatch = globalThis.InstaToolboxFriendWatch.create({
       account: () => {
         const account = inspectPresenceAccount();
@@ -4116,7 +4125,7 @@
           accountKey: account.accountKey, username: account.accountId };
       },
       storage: {
-        read: accountKey => GM_getValue(friendWatchKey(accountKey), null),
+        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
         write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
       },
       // Background reads never open native dialogs and never use the profile
@@ -4174,6 +4183,8 @@
       requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
     friendWatch.start();
+    // Keep the status strip in step with Friend Watch while its tab is open.
+    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
     // Changes count as seen only while the Friend Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');

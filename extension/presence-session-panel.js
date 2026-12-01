@@ -115,7 +115,7 @@ export function mountPresenceSessionPanel({
   const hero = create('header', null, 'presence-hero');
   const heading = create('h2', 'Live Like Me');
   heading.id = 'insta-toolbox-presence-title';
-  const intro = create('p', 'Pick what to do and for how long. Live Like Me keeps browsing at a natural pace in this tab until the time is up.', 'lead');
+  const intro = create('p', 'Your chosen activities, at a natural pace, for as long as you choose.', 'lead');
   hero.append(heading, intro);
   // Run style: Live Like Me first; a quick fixed-size session second. The
   // select stays the single source of truth for the choice.

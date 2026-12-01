@@ -12227,7 +12227,7 @@ function mountPresenceSessionPanel({
   const hero = create('header', null, 'presence-hero');
   const heading = create('h2', 'Live Like Me');
   heading.id = 'insta-toolbox-presence-title';
-  const intro = create('p', 'Pick what to do and for how long. Live Like Me keeps browsing at a natural pace in this tab until the time is up.', 'lead');
+  const intro = create('p', 'Your chosen activities, at a natural pace, for as long as you choose.', 'lead');
   hero.append(heading, intro);
   // Run style: Live Like Me first; a quick fixed-size session second. The
   // select stays the single source of truth for the choice.
@@ -14461,10 +14461,19 @@ function createFriendWatch({
   const save = async (state) => { await storage.write(state.accountKey, state); return state; };
   const publish = () => { for (const listener of listeners) { try { listener(snapshot()); } catch { /* listener errors stay local */ } } };
   const setProgress = (text) => { progress = text; publish(); };
+  // A list Instagram reshuffles is read more than once; later passes restart
+  // their own count, so show the most found so far instead of a count that
+  // seems to go backwards.
+  let mostFound = new Map();
   const progressFor = (who) => (event) => {
     if (event?.phase !== 'loading' || !LIST_LABEL[event.listType]) return;
+    const key = `${who}:${event.listType}`;
     const found = Number(event.found) || 0;
-    setProgress(`Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
+    const most = Math.max(found, mostFound.get(key) || 0);
+    mostFound.set(key, most);
+    setProgress(found < most
+      ? `Re-reading ${who} ${LIST_LABEL[event.listType]} to catch reshuffled accounts · ${most} found`
+      : `Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
   };
 
   function snapshot() {
@@ -14504,6 +14513,7 @@ function createFriendWatch({
       if (manual && state.notBefore && now() < state.notBefore) return { ran: false, reason: 'cooldown' };
       const active = new AbortController();
       controller = active;
+      mostFound = new Map();
       const observations = [];
       const notes = [];
       let status = 'complete';
@@ -15103,6 +15113,9 @@ function mountFriendWatchPanel({
     startWatching.hidden = snapshot.running || !snapshot.available || state?.enabled === true;
     check.className = startWatching.hidden ? 'button primary big' : 'button quiet';
     check.textContent = state?.lastRunAt || state?.enabled ? 'Check now' : 'Check once';
+    // While it is off, Start watching is the one way to turn it on; the
+    // switch appears once it is on, to turn it off again.
+    auto.label.hidden = !state?.enabled;
     if (state) {
       auto.input.checked = state.enabled;
       interval.value = String(state.intervalMinutes);
@@ -19317,6 +19330,15 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
   if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
     const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
     const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
+    // Only one Instagram tab runs a check; the others redraw when it saves.
+    const friendWatchListeners = new Set();
+    const listenForFriendWatch = (accountKey) => {
+      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
+      friendWatchListeners.add(accountKey);
+      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
+        if (remote) friendWatchPanel?.render();
+      });
+    };
     friendWatch = globalThis.InstaToolboxFriendWatch.create({
       account: () => {
         const account = inspectPresenceAccount();
@@ -19324,7 +19346,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           accountKey: account.accountKey, username: account.accountId };
       },
       storage: {
-        read: accountKey => GM_getValue(friendWatchKey(accountKey), null),
+        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
         write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
       },
       // Background reads never open native dialogs and never use the profile
@@ -19382,6 +19404,8 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
     friendWatch.start();
+    // Keep the status strip in step with Friend Watch while its tab is open.
+    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
     // Changes count as seen only while the Friend Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');

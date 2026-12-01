@@ -420,10 +420,19 @@ export function createFriendWatch({
   const save = async (state) => { await storage.write(state.accountKey, state); return state; };
   const publish = () => { for (const listener of listeners) { try { listener(snapshot()); } catch { /* listener errors stay local */ } } };
   const setProgress = (text) => { progress = text; publish(); };
+  // A list Instagram reshuffles is read more than once; later passes restart
+  // their own count, so show the most found so far instead of a count that
+  // seems to go backwards.
+  let mostFound = new Map();
   const progressFor = (who) => (event) => {
     if (event?.phase !== 'loading' || !LIST_LABEL[event.listType]) return;
+    const key = `${who}:${event.listType}`;
     const found = Number(event.found) || 0;
-    setProgress(`Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
+    const most = Math.max(found, mostFound.get(key) || 0);
+    mostFound.set(key, most);
+    setProgress(found < most
+      ? `Re-reading ${who} ${LIST_LABEL[event.listType]} to catch reshuffled accounts · ${most} found`
+      : `Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
   };
 
   function snapshot() {
@@ -463,6 +472,7 @@ export function createFriendWatch({
       if (manual && state.notBefore && now() < state.notBefore) return { ran: false, reason: 'cooldown' };
       const active = new AbortController();
       controller = active;
+      mostFound = new Map();
       const observations = [];
       const notes = [];
       let status = 'complete';
