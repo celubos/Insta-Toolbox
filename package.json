@@ -75,6 +75,7 @@
     "files": [
       "desktop/**/*",
       "extension/watch/**/*",
+    "extension/live/**/*",
       "browser-extension/dashboard.html",
       "browser-extension/dashboard.css",
       "browser-extension/dashboard.js",
