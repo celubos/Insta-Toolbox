@@ -300,3 +300,31 @@ test('during setup, Check now confirms the account and reads your lists once, no
   await engine.tick();
   assert.equal(world.requests.length, sent, 'one read only until setup finishes');
 });
+
+test('a long friend list is read in steps between other reads, then becomes the baseline', async () => {
+  const ctx = await setup({ people: [{ id: '200', username: 'big_friend' }] });
+  const big = ids(1, 620);
+  ctx.world.lists = { '100:followers': ['1'], '100:following': ['2'], '200:followers': big, '200:following': ['3'] };
+  // Instagram shuffles: each request of the big list repeats one row of the page.
+  const original = ctx.world.lists['200:followers'];
+  let shuffle = 0;
+  Object.defineProperty(ctx.world.lists, '200:followers', { get() {
+    shuffle += 1;
+    const rows = original.slice();
+    rows[(shuffle * 13) % rows.length] = rows[(shuffle * 13 + 1) % rows.length];
+    return rows;
+  } });
+  await ctx.engine.tick({ maxJobs: 10 });
+  let meta = await ctx.store.read('meta');
+  assert.equal(meta.personStatus['200'].reading.list, 'followers', 'first pass done, more to come');
+  const due = meta.jobs['lists:200'].lastRunAt + 60 * MINUTE - ctx.clock.now;
+  assert.equal(due, 5 * MINUTE, 'the next pass comes back in five minutes');
+  for (let round = 0; round < 8 && (await ctx.store.read('meta')).personStatus['200'].reading; round += 1) {
+    ctx.clock.now += 5 * MINUTE + 1;
+    await ctx.engine.tick({ maxJobs: 10 });
+  }
+  meta = await ctx.store.read('meta');
+  assert.equal(meta.personStatus['200'].reading, undefined);
+  assert.equal(meta.personStatus['200'].followers.whole, true);
+  assert.equal(meta.personStatus['200'].followers.count, 620);
+});

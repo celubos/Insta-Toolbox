@@ -17,6 +17,7 @@ export function ago(at, now = Date.now()) {
 export function personLine(person, now = Date.now()) {
   const status = person.status || {};
   if (status.error) return `${status.error.text} Retrying soon.`;
+  if (status.reading) return `Reading a long list in steps to spare requests (pass ${status.reading.pass}, ${status.reading.seen} accounts so far).`;
   const reads = ['followers', 'following'].map((list) => status[list]).filter(Boolean);
   if (!reads.length) return 'Waiting for the first read.';
   const latest = Math.max(...reads.map((read) => read.at));

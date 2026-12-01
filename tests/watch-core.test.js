@@ -563,3 +563,35 @@ test('media addresses are taken only from Instagram media hosts and kept per mod
   assert.deepEqual(applyThreadRead(null, read, { at: 1, keep: 'thumbnail' }).state.messages.m.media, ['https://x.cdninstagram.com/a.jpg']);
   assert.equal(applyThreadRead(null, read, { at: 1, keep: 'text' }).state.messages.m.media, undefined);
 });
+
+test('a long shuffled list is read one pass per call and resumes from the kept union', async () => {
+  // 60 accounts in pages of 25 (offsets 0, 25, 50); every pass repeats one row.
+  const all = Array.from({ length: 60 }, (_, index) => String(index + 1));
+  const passRows = (pass) => {
+    const rows = all.slice();
+    const skipped = (pass * 7) % 60;
+    rows[skipped] = rows[(skipped + 1) % 60];
+    return rows;
+  };
+  let pass = 1;
+  const { client, requests } = listServer((_pass, cursor) => {
+    const offset = Number(cursor || 0);
+    const rows = passRows(pass).slice(offset, offset + 25);
+    const more = offset + 25 < 60;
+    if (!more) pass += 1;
+    return { status: 'ok', users: users(...rows), has_more: more, ...(more ? { next_max_id: String(offset + 25) } : {}) };
+  });
+  let saved = null;
+  const onCheckpoint = async (state) => { saved = state; };
+  const first = await readList({ client, userId: '200', list: 'followers', onCheckpoint, spreadPassesAbove: 50 });
+  assert.equal(first.inProgress, true);
+  assert.equal(first.nextPass, 2);
+  assert.equal(requests.length, 3, 'one pass only');
+  assert.ok(saved?.union, 'the union so far is kept');
+  let read = first;
+  for (let calls = 0; read.inProgress && calls < 6; calls += 1) {
+    read = await readList({ client, userId: '200', list: 'followers', checkpoint: saved, onCheckpoint, spreadPassesAbove: 50 });
+  }
+  assert.equal(read.whole, true);
+  assert.equal(read.accounts.length, 60);
+});

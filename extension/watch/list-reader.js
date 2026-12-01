@@ -61,6 +61,10 @@ export async function readList({
   maxPasses = MAX_PASSES,
   maxPagesPerPass = MAX_PAGES_PER_PASS,
   label = list,
+  // Big lists are read one pass per call: the unfinished union is kept in the
+  // checkpoint and the next call adds a pass, so one person's long list never
+  // spends the whole hourly request budget in one go (seen live 2026-12-01).
+  spreadPassesAbove = Infinity,
 }) {
   if (!LIST_TYPES.includes(list)) throw new WatchError('blocked-request', 'Unknown list type.');
   const state = validCheckpoint(checkpoint, userId, list) ? structuredClone(checkpoint) : emptyCheckpoint(userId, list);
@@ -131,6 +135,9 @@ export async function readList({
     state.pass += 1;
     if (state.pass > maxPasses) break;
     await onCheckpoint(state);
+    if (state.maxServed > spreadPassesAbove) {
+      return { ...result(state, false, 'in-progress'), inProgress: true, nextPass: state.pass };
+    }
     await client.pause(signal);
   }
   await onCheckpoint(null);
