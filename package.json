@@ -144,9 +144,11 @@
     },
     "nsis": {
       "differentialPackage": false,
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
       "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false
     }
   },

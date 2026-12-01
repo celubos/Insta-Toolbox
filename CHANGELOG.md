@@ -14,7 +14,10 @@ This project uses [Semantic Versioning](https://semver.org/).
   budget with back-off.
 - The app is set up inside itself, signs in to Instagram in its own window,
   lives in the tray, can start with Windows, and updates itself from GitHub
-  releases. On macOS it links to the download instead.
+  releases. On macOS it links to the download instead. The Windows installer
+  installs in one step for your account and opens the app.
+- The Tampermonkey Watch tab saves your Friend Watch 4.7 history as a file
+  the app imports, lists included.
 - Live Like Me in the app follows, likes and unfollows within hourly and
   daily limits and active hours, with a dry run and a full log.
 - Tampermonkey keeps Mutual Checker, Presence and DM Unsend. Its Watch tab

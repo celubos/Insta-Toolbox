@@ -65,7 +65,7 @@ Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**
 
 1. Open the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest) and download the installer: `Insta-Toolbox-Setup-<version>.exe` for Windows, or `Insta-Toolbox-<version>-universal.dmg` for macOS.
 2. Run it:
-   - **Windows:** the installer is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
+   - **Windows:** the installer is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**. It installs for your Windows account with no further questions and opens the app.
    - **macOS:** open the DMG, drag Insta Toolbox to Applications, then control-click it and choose **Open** the first time.
 3. The app opens on Watch setup:
    - Choose **Open Instagram** and sign in, in the window that opens. Instagram may treat this as a new device and email you or ask for a code once.
@@ -91,7 +91,7 @@ The older [4.3.1 extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/r
 
 ## Older 4.3.1 desktop builds
 
-The 4.3.1 desktop builds stay attached to their release. They do not update themselves; the [Insta Toolbox app](#insta-toolbox-app) replaces them.
+The 4.3.1 desktop builds stay attached to their release. They do not update themselves; the [Insta Toolbox app](#insta-toolbox-app) replaces them. If you installed 4.3.1 for all users of the computer, uninstall it from **Settings > Apps > Installed apps** first, so only one copy remains.
 
 - Windows: [installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Setup-4.3.1.exe)
 - macOS: [DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.dmg) and [portable ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-4.3.1-universal.zip)
