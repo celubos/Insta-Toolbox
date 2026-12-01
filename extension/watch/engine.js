@@ -151,7 +151,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       for (const thread of inScope) {
         const ownerFbid = thread.viewerFbid || meta.ownerFbid || '';
         if (thread.viewerFbid && !meta.ownerFbid) meta.ownerFbid = thread.viewerFbid;
-        const result = applyThreadRead(dm.threads[thread.fbid], thread, { at, ownerFbid, keep: keep === 'record' ? 'record' : 'text' });
+        const result = applyThreadRead(dm.threads[thread.fbid], thread, { at, ownerFbid, keep });
         dm.threads[thread.fbid] = result.state;
         all.push(...result.events);
       }
@@ -342,7 +342,28 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
       for (;;) {
         if (signal?.aborted) return { ran, stopped: true };
         let meta = await store.read('meta');
-        if (!meta.setupDone) { await setStatus({ state: 'setting-up', detail: '' }); return { ran, wakeAt: null }; }
+        if (!meta.setupDone) {
+          // During setup, Check now confirms the signed-in account and reads
+          // your own lists once, so you can pick people from them.
+          if (!meta.setupRead) { await setStatus({ state: 'setting-up', detail: '' }); return { ran, wakeAt: null }; }
+          try {
+            await setStatus({ state: 'checking', detail: 'your account' });
+            const owner = await bindOwner(signal);
+            await runLists({ ...owner, isOwner: true }, signal);
+            await store.transact(['meta'], ({ meta: draft }) => {
+              draft.setupRead = null;
+              draft.jobs[`lists:${owner.id}`] = { lastRunAt: now(), outcome: 'ok', manualAt: null };
+            });
+          } catch (error) {
+            const failed = asWatchError(error);
+            await store.transact(['meta'], ({ meta: draft }) => { draft.setupRead = null; });
+            if (failed.kind === 'aborted') return { ran, stopped: true };
+            if (GLOBAL_STOP_KINDS.has(failed.kind)) return { ran, wakeAt: await stopEverything(failed), stopped: failed.kind };
+          }
+          await flushLog();
+          await setStatus({ state: 'setting-up', detail: '' });
+          return { ran: ran + 1, wakeAt: null };
+        }
         if (!meta.owner && !(meta.backoff?.until > now())) {
           // Jobs hang off the signed-in account, so learn it first.
           try {
@@ -370,10 +391,10 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
           await bindOwner(signal);
           await runJob(job, signal);
           await markJob(job, 'ok');
-          log({ at: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
+          log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
         } catch (error) {
           const failed = asWatchError(error);
-          log({ at: jobStarted, kind: 'job', job: job.key, outcome: failed.kind, ms: now() - jobStarted });
+          log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: failed.kind, ms: now() - jobStarted });
           if (failed.kind === 'aborted') { await flushLog(); return { ran, stopped: true }; }
           await markJob(job, failed.kind);
           if (GLOBAL_STOP_KINDS.has(failed.kind)) {
@@ -399,6 +420,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
 
     checkNow: () => store.transact(['meta'], ({ meta }) => {
       const at = now();
+      if (!meta.setupDone) meta.setupRead = at;
       for (const job of planJobs(meta, at)) meta.jobs[job.key] = { ...(meta.jobs[job.key] || {}), manualAt: at };
       if (meta.backoff?.until && meta.status?.state === 'needs-you') meta.backoff = { ...meta.backoff, until: 0 };
     }),

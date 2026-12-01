@@ -278,3 +278,25 @@ test('the request log holds routes and outcomes, never response content', async 
   assert.ok(entries.some((entry) => entry.kind === 'job' && entry.job === 'lists:100'));
   assert.doesNotMatch(JSON.stringify(entries), /dtsg-abc|lsd-abc|csrf-abc|u1/);
 });
+
+test('during setup, Check now confirms the account and reads your lists once, nothing else', async () => {
+  const { world, fetchImpl } = fakeInstagram();
+  const clock = { now: Date.UTC(2026, 11, 2, 9) };
+  const store = createWatchStore({ kv: memoryKv(), namespace: 'acct-100', now: () => clock.now });
+  const client = createInstagramClient({ fetchImpl, now: () => clock.now, sleep: async () => {} });
+  const engine = createWatchEngine({ client, store, now: () => clock.now });
+  world.lists = { '100:followers': ['1', '2'], '100:following': ['3'] };
+  await engine.tick();
+  assert.equal(world.requests.length, 0, 'nothing is read before you ask');
+  await engine.checkNow();
+  const result = await engine.tick();
+  assert.equal(result.ran, 1);
+  const meta = await store.read('meta');
+  assert.equal(meta.owner.id, '100');
+  assert.equal(meta.setupDone, false);
+  assert.equal(meta.status.state, 'setting-up');
+  assert.equal(meta.personStatus['100'].followers.count, 2);
+  const sent = world.requests.length;
+  await engine.tick();
+  assert.equal(world.requests.length, sent, 'one read only until setup finishes');
+});

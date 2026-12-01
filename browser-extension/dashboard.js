@@ -1,0 +1,1130 @@
+// Watch dashboard page. Draws the snapshot from the background worker and
+// sends commands back; the worker is the only writer. Pure logic lives in
+// dashboard-model.js. Usernames and message text come from Instagram, so they
+// only ever reach the page through textContent and createElement.
+
+import * as M from './dashboard-model.js';
+
+const chromeApi = globalThis.chrome;
+const hasWorker = Boolean(chromeApi?.runtime?.sendMessage);
+const REFRESH_MS = 30_000;
+const DEBOUNCE_MS = 300;
+const NOTICE_MS = 12_000;
+const MAX_IMPORT_BYTES = 60 * 1024 * 1024;
+
+const state = {
+  snapshot: null,
+  section: null,
+  filter: 'all',
+  keptQuery: '',
+  showRequests: false,
+  confirmRemove: null,
+  wizard: { step: 0, draft: null, ctx: null },
+  settingsCtx: null,
+  signatures: {},
+};
+
+// --- DOM helpers ---
+
+const byId = (id) => document.getElementById(id);
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'dataset') Object.assign(node.dataset, value);
+    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
+    else if (typeof value === 'boolean' && key in node) node[key] = value;
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+let uidCounter = 0;
+const uid = (prefix) => `${prefix}-${++uidCounter}`;
+
+// Rebuilds a container and puts focus back on the same control if it survives.
+function rebuild(container, nodes) {
+  const active = document.activeElement;
+  const key = active && container.contains(active) ? active.dataset.key : null;
+  container.replaceChildren(...nodes);
+  if (key) [...container.querySelectorAll('[data-key]')].find((node) => node.dataset.key === key)?.focus();
+}
+
+function changed(name, value) {
+  const signature = JSON.stringify(value);
+  if (state.signatures[name] === signature) return false;
+  state.signatures[name] = signature;
+  return true;
+}
+
+function isoTime(at) {
+  return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
+}
+
+function profileLink(username, key) {
+  const name = M.cleanUsername(username);
+  const href = M.profileUrl(name);
+  if (!href) return el('span', {}, username ? `@${username}` : 'someone');
+  return el('a', { class: 'profile', href, target: '_blank', rel: 'noopener noreferrer', dataset: key ? { key } : undefined }, `@${name}`);
+}
+
+function download(data, name) {
+  const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = el('a', { href: url, download: name, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// --- The one live region: status line plus a short notice ---
+
+const live = byId('live');
+const statusText = byId('status-text');
+const notice = byId('notice');
+let noticeTimer = 0;
+
+function setStatus(text, stateName) {
+  if (statusText.textContent !== text) statusText.textContent = text;
+  if (stateName) live.dataset.state = stateName;
+}
+
+function announce(text) {
+  clearTimeout(noticeTimer);
+  notice.textContent = '';
+  if (!text) return;
+  // A fresh text node after a tick, so the same words are read again.
+  setTimeout(() => {
+    notice.textContent = text;
+    noticeTimer = setTimeout(() => { notice.textContent = ''; }, NOTICE_MS);
+  }, 50);
+}
+
+// --- Messaging ---
+
+async function send(command, args) {
+  if (!hasWorker) return { ok: false, error: M.TEXT.noExtension };
+  try {
+    const answer = await chromeApi.runtime.sendMessage({ type: 'watch:command', command, args });
+    return answer && typeof answer === 'object' ? answer : { ok: false, error: M.TEXT.notConnected };
+  } catch {
+    return { ok: false, error: M.TEXT.notConnected };
+  }
+}
+
+let refreshSeq = 0;
+let refreshTimer = 0;
+
+async function refresh() {
+  const seq = ++refreshSeq;
+  const answer = await send('snapshot');
+  if (seq !== refreshSeq) return;
+  if (!answer.ok || !answer.value?.meta) {
+    setStatus(answer.error || M.TEXT.notConnected, 'needs-you');
+    return;
+  }
+  state.snapshot = answer.value;
+  render();
+}
+
+function scheduleRefresh(delay = DEBOUNCE_MS) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, delay);
+}
+
+// --- Permissions (each request runs inside the click or change handler) ---
+
+function permissionGate(path, value) {
+  const permissions = chromeApi?.permissions;
+  const keep = (result) => Promise.resolve({ value: result, message: '' });
+  if (!permissions?.request) return keep(value);
+  const ask = (request, onGranted, onDenied) => permissions.request(request).then(
+    (granted) => (granted ? onGranted : onDenied),
+    () => onDenied,
+  );
+  const drop = (request) => { permissions.remove?.(request)?.catch?.(() => {}); };
+  if (path === 'keep') {
+    if (M.MEDIA_KEEP_MODES.includes(value)) {
+      return ask({ origins: [...M.MEDIA_ORIGINS] }, { value, message: '' }, { value: 'text', message: M.TEXT.mediaDenied });
+    }
+    drop({ origins: [...M.MEDIA_ORIGINS] });
+    return keep(value);
+  }
+  if (path === 'runWhenChromeClosed') {
+    if (value === true) return ask({ permissions: ['background'] }, { value: true, message: '' }, { value: false, message: M.TEXT.backgroundDenied });
+    drop({ permissions: ['background'] });
+    return keep(false);
+  }
+  if (path === 'desktopMirror') {
+    if (value === true) return ask({ permissions: ['nativeMessaging'] }, { value: true, message: '' }, { value: false, message: M.TEXT.desktopDenied });
+    drop({ permissions: ['nativeMessaging'] });
+    return keep(false);
+  }
+  return keep(value);
+}
+
+// --- Controls shared by the wizard and Settings ---
+//
+// A context binds controls to a value source: the wizard draft, or the saved
+// settings. `sync()` copies values into the controls and runs the effects
+// (show and hide, enable and disable) without touching a field being typed in.
+
+function createCtx({ get, set }) {
+  const ctx = { get, set, controls: [], effects: [] };
+  ctx.sync = () => {
+    for (const control of ctx.controls) syncControl(control, ctx.get(control.path));
+    for (const effect of ctx.effects) effect();
+  };
+  ctx.when = (node, test) => { ctx.effects.push(() => { node.hidden = !test(); }); return node; };
+  return ctx;
+}
+
+function syncControl(control, value) {
+  const { input, kind } = control;
+  if (kind === 'check') input.checked = value === true;
+  else if (kind === 'radio') input.checked = String(value) === String(control.value);
+  else if (document.activeElement !== input) input.value = value === null || value === undefined ? '' : String(value);
+}
+
+function hintNode(id, text) {
+  return text ? el('span', { class: 'hint', id }, text) : null;
+}
+
+function checkField(ctx, path, label, hint) {
+  const id = uid('field');
+  const input = el('input', { type: 'checkbox', id, 'aria-describedby': hint ? `${id}-hint` : undefined });
+  input.addEventListener('change', () => { ctx.set(path, input.checked); });
+  ctx.controls.push({ path, input, kind: 'check' });
+  return el('div', { class: 'field field-check' },
+    el('label', { class: 'check-row', for: id }, input, el('span', { class: 'check-label' }, label)),
+    hintNode(`${id}-hint`, hint));
+}
+
+function radioGroup(ctx, path, legend, options, { disabled = {} } = {}) {
+  const name = uid('group');
+  const fieldset = el('fieldset', { class: 'field-group' }, el('legend', {}, legend));
+  for (const option of options) {
+    const id = uid('field');
+    const input = el('input', { type: 'radio', name, id, value: String(option.value), 'aria-describedby': option.hint ? `${id}-hint` : undefined });
+    input.addEventListener('change', () => { if (input.checked) ctx.set(path, option.value); });
+    ctx.controls.push({ path, input, kind: 'radio', value: option.value });
+    const row = el('div', { class: 'field field-check' },
+      el('label', { class: 'check-row', for: id }, input, el('span', { class: 'check-label' }, option.label)),
+      hintNode(`${id}-hint`, option.hint));
+    const rule = disabled[option.value];
+    if (rule) {
+      const reason = el('span', { class: 'hint', id: `${id}-why` });
+      row.append(reason);
+      ctx.effects.push(() => {
+        const why = rule();
+        input.disabled = Boolean(why) && !input.checked;
+        row.classList.toggle('is-disabled', input.disabled);
+        reason.textContent = why || '';
+        reason.hidden = !why;
+      });
+    }
+    fieldset.append(row);
+  }
+  return fieldset;
+}
+
+function selectField(ctx, path, label, options, hint) {
+  const id = uid('field');
+  const select = el('select', { class: 'input', id, 'aria-describedby': hint ? `${id}-hint` : undefined },
+    options.map((option) => el('option', { value: String(option.value) }, option.label)));
+  select.addEventListener('change', () => { ctx.set(path, Number(select.value)); });
+  ctx.controls.push({ path, input: select, kind: 'value' });
+  return el('div', { class: 'field' }, el('label', { class: 'field-label', for: id }, label), select, hintNode(`${id}-hint`, hint));
+}
+
+function numberField(ctx, path, label, { min, max, hint }) {
+  const id = uid('field');
+  const input = el('input', { class: 'input input-number', type: 'number', id, min, max, step: 1, inputmode: 'numeric', 'aria-describedby': hint ? `${id}-hint` : undefined });
+  input.addEventListener('change', () => { ctx.set(path, input.value); });
+  ctx.controls.push({ path, input, kind: 'value' });
+  return el('div', { class: 'field' }, el('label', { class: 'field-label', for: id }, label), input, hintNode(`${id}-hint`, hint));
+}
+
+function noteNode(effect) {
+  const node = el('p', { class: 'note' });
+  return { node, effect: () => effect(node) };
+}
+
+function trackControls(ctx) {
+  const watchFor = el('fieldset', { class: 'field-group' }, el('legend', {}, 'Watch for'),
+    M.TRACK_OPTIONS.map((option) => checkField(ctx, `track.${option.key}`, option.label, option.hint)));
+  const threads = () => state.snapshot?.threads || [];
+  const scope = radioGroup(ctx, 'dmScope', 'Which chats', M.DM_SCOPE_OPTIONS, {
+    disabled: { chosen: () => (threads().length ? '' : M.TEXT.noThreads) },
+  });
+  const chooser = ctx.when(threadChooser(ctx), () => ctx.get('dmScope') === 'chosen' && threads().length > 0);
+  const ready = noteNode((node) => {
+    const isReady = M.dmTrackingReady(state.snapshot?.meta);
+    node.textContent = isReady ? M.TEXT.dmReady : M.TEXT.dmNotReady;
+    node.classList.toggle('note-warn', !isReady);
+  });
+  ctx.effects.push(ready.effect);
+  const dms = ctx.when(el('div', { class: 'nested' }, scope, chooser, ready.node), () => ctx.get('track.dms') === true);
+  return [watchFor, dms];
+}
+
+function threadChooser(ctx) {
+  const box = el('fieldset', { class: 'field-group' }, el('legend', {}, 'Chats to watch'));
+  const list = el('div', { class: 'thread-list' });
+  box.append(list);
+  let signature = null;
+  let inputs = [];
+  ctx.effects.push(() => {
+    const threads = state.snapshot?.threads || [];
+    const next = JSON.stringify(threads.map((thread) => [thread.fbid, thread.isGroup, thread.users]));
+    if (next !== signature) {
+      signature = next;
+      inputs = [];
+      rebuild(list, threads.map((thread) => {
+        const id = uid('field');
+        const input = el('input', { type: 'checkbox', id, value: String(thread.fbid), dataset: { key: `thread:${thread.fbid}` } });
+        input.addEventListener('change', () => {
+          const chosen = new Set(ctx.get('dmChosen') || []);
+          if (input.checked) chosen.add(String(thread.fbid));
+          else chosen.delete(String(thread.fbid));
+          ctx.set('dmChosen', [...chosen]);
+        });
+        inputs.push(input);
+        return el('div', { class: 'field field-check' },
+          el('label', { class: 'check-row', for: id }, input, el('span', { class: 'check-label' }, M.threadLabel(thread))));
+      }));
+    }
+    const chosen = new Set((ctx.get('dmChosen') || []).map(String));
+    for (const input of inputs) input.checked = chosen.has(input.value);
+  });
+  return box;
+}
+
+function keepControls(ctx) {
+  return [radioGroup(ctx, 'keep', 'Keep a copy of what was unsent or deleted', M.KEEP_OPTIONS)];
+}
+
+function alertControls(ctx) {
+  const flags = M.ALERT_OPTIONS.map((option) => {
+    const field = checkField(ctx, `alerts.${option.key}`, option.label, option.hint);
+    if (option.key === 'sound') {
+      const test = el('button', { type: 'button', class: 'btn btn-quiet' }, 'Play test sound');
+      test.addEventListener('click', async () => {
+        const answer = await send('testSound');
+        if (!answer.ok) announce(answer.error);
+      });
+      field.append(el('div', { class: 'field-extra' }, test));
+    }
+    return field;
+  });
+  const hour = ctx.when(
+    selectField(ctx, 'alerts.summaryHour', 'Send the summary at', M.HOURS.map((value) => ({ value, label: M.hourLabel(value) }))),
+    () => ctx.get('alerts.dailySummary') === true,
+  );
+  hour.classList.add('nested');
+  return [el('fieldset', { class: 'field-group' }, el('legend', {}, 'Tell me with'), flags, hour)];
+}
+
+function retentionControls(ctx) {
+  const days = ctx.when(numberField(ctx, 'customDays', 'Days to keep changes', {
+    min: M.CUSTOM_DAYS.min,
+    max: M.CUSTOM_DAYS.max,
+    hint: `From ${M.CUSTOM_DAYS.min} to ${M.CUSTOM_DAYS.max}. The detailed log is kept for ${M.DEFAULT_LOG_DAYS} days, or fewer if you pick fewer.`,
+  }), () => ctx.get('retentionChoice') === 'custom');
+  days.classList.add('nested');
+  return [radioGroup(ctx, 'retentionChoice', 'Keep changes', M.RETENTION_OPTIONS), days];
+}
+
+function cadenceControls(ctx) {
+  const fixed = ctx.when(
+    selectField(ctx, 'fixedMinutes', 'Check every', M.FIXED_MINUTES.map((value) => ({ value, label: M.minutesLabel(value) }))),
+    () => ctx.get('cadence') === 'fixed',
+  );
+  fixed.classList.add('nested');
+  const poll = selectField(ctx, 'dmPollMinutes', 'Check DMs every', M.DM_POLL_MINUTES.map((value) => ({ value, label: M.minutesLabel(value) })),
+    'Watch reads the inbox at this pace, then reads only the chats that changed.');
+  return [radioGroup(ctx, 'cadence', 'Lists and profiles', M.CADENCE_OPTIONS), fixed, poll];
+}
+
+function backgroundControls(ctx) {
+  return [checkField(ctx, 'runWhenChromeClosed', 'Keep checking after Chrome closes', M.TEXT.backgroundHint)];
+}
+
+// --- People picker and limit, used in the wizard and People ---
+
+function createLimitControls() {
+  const text = el('p', { class: 'muted limit-text' });
+  const button = el('button', { type: 'button', class: 'btn' });
+  button.addEventListener('click', async () => {
+    const info = M.limitInfo(state.snapshot?.meta);
+    if (!info.uncapped) { openUncap(button); return; }
+    const answer = await send('updateSettings', { patch: { uncapped: false } });
+    announce(answer.ok ? `The limit is back at ${info.limit}. People already watched stay watched.` : answer.error);
+    await refresh();
+  });
+  const update = () => {
+    const info = M.limitInfo(state.snapshot?.meta);
+    text.textContent = info.text;
+    button.textContent = info.uncapped ? `Limit to ${info.limit} again` : `Watch more than ${info.limit} people`;
+  };
+  return { root: el('div', { class: 'limit' }, text, button), update };
+}
+
+function createPicker() {
+  const id = uid('picker');
+  const input = el('input', { type: 'search', class: 'input', id, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${id}-hint` });
+  const label = el('label', { class: 'field-label', for: id }, 'Search your followers and following');
+  const hint = el('p', { class: 'hint', id: `${id}-hint` });
+  const error = el('p', { class: 'error-text', hidden: true });
+  const results = el('ul', { class: 'picker-results' });
+  const searchField = el('div', { class: 'field' }, label, input);
+  input.addEventListener('input', () => update(true));
+
+  async function add(entry, button) {
+    button.disabled = true;
+    const answer = await send('addPerson', { id: entry.id, username: entry.username });
+    if (!answer.ok) {
+      error.textContent = answer.error;
+      error.hidden = false;
+      announce(answer.error);
+      button.disabled = false;
+      return;
+    }
+    error.hidden = true;
+    announce(`Now watching @${M.cleanUsername(entry.username)}.`);
+    input.focus();
+    await refresh();
+  }
+
+  function update(force = false) {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const directory = snap.directory || [];
+    const watched = [snap.meta.owner?.id, ...snap.meta.people.map((person) => person.id)].filter(Boolean);
+    const info = M.limitInfo(snap.meta);
+    searchField.hidden = directory.length === 0;
+    if (!directory.length) {
+      hint.textContent = M.TEXT.directoryEmpty;
+      results.replaceChildren();
+      return;
+    }
+    const typed = input.value.trim().length > 0;
+    const matches = M.searchDirectory(directory, input.value, { exclude: watched, limit: typed ? 20 : 8 });
+    let words = `${M.plural(directory.length, 'account')} to pick from.`;
+    if (!matches.length) words += ' No match.';
+    else if (!typed) words += ' Type a name to find someone.';
+    hint.textContent = info.full ? `You are watching ${info.count} of ${info.limit} people. Lift the limit to add more.` : words;
+    const fresh = changed(`picker:${id}`, [input.value, info.full, matches.map((entry) => entry.id)]);
+    if (!force && !fresh) return;
+    rebuild(results, matches.map((entry) => {
+      const name = M.cleanUsername(entry.username);
+      const button = el('button', {
+        type: 'button', class: 'btn btn-small', disabled: info.full, dataset: { key: `add:${entry.id}` },
+        'aria-label': `Add @${name}`,
+      }, 'Add');
+      button.addEventListener('click', () => add(entry, button));
+      return el('li', { class: 'picker-row' },
+        el('div', { class: 'picker-who' }, profileLink(name, `addlink:${entry.id}`), el('span', { class: 'muted small' }, M.relationText(entry))),
+        button);
+    }));
+  }
+
+  return { root: el('div', { class: 'picker' }, searchField, hint, error, results), update };
+}
+
+function removeControls(person, onDone) {
+  const name = M.cleanUsername(person.username);
+  if (state.confirmRemove !== person.id) {
+    return el('div', { class: 'card-actions' }, el('button', {
+      type: 'button', class: 'btn btn-quiet', dataset: { key: `remove:${person.id}` }, 'aria-label': `Remove @${name}`,
+      onclick: () => { state.confirmRemove = person.id; onDone(`confirm:${person.id}`); },
+    }, 'Remove'));
+  }
+  return el('div', { class: 'card-actions confirm' },
+    el('p', { class: 'small' }, `Stop watching @${name}? Their saved lists are deleted.`),
+    el('div', { class: 'button-row' },
+      el('button', {
+        type: 'button', class: 'btn danger', dataset: { key: `confirm:${person.id}` },
+        onclick: async (event) => {
+          event.currentTarget.disabled = true;
+          const answer = await send('removePerson', { id: person.id });
+          state.confirmRemove = null;
+          announce(answer.ok ? `Stopped watching @${name}.` : answer.error);
+          await refresh();
+          onDone(null);
+        },
+      }, 'Remove'),
+      el('button', {
+        type: 'button', class: 'btn', dataset: { key: `cancel:${person.id}` },
+        onclick: () => { state.confirmRemove = null; onDone(`remove:${person.id}`); },
+      }, 'Cancel')));
+}
+
+// --- Unlimited friends pop-up ---
+
+const uncapDialog = byId('uncap-dialog');
+const uncapTitle = byId('uncap-title');
+const uncapText = byId('uncap-text');
+const uncapConfirm = byId('uncap-confirm');
+let uncapOpener = null;
+
+async function openUncap(opener) {
+  const meta = state.snapshot?.meta;
+  if (!meta || uncapDialog.open) return;
+  uncapOpener = opener;
+  const limit = meta.settings.friendLimit || 10;
+  const count = M.uncapEstimateCount(meta.people.length, limit);
+  uncapTitle.textContent = `Watch more than ${limit} people?`;
+  uncapText.textContent = 'Working out how often each friend would be read.';
+  uncapConfirm.disabled = true;
+  uncapDialog.showModal();
+  const answer = await send('estimateCycle', { count });
+  uncapText.textContent = M.uncapMessage(count, answer.ok ? answer.value?.hours : null);
+  uncapConfirm.disabled = false;
+}
+
+uncapConfirm.addEventListener('click', async () => {
+  uncapConfirm.disabled = true;
+  const answer = await send('updateSettings', { patch: { uncapped: true } });
+  uncapDialog.close();
+  announce(answer.ok ? 'The limit is lifted.' : answer.error);
+  await refresh();
+});
+byId('uncap-cancel').addEventListener('click', () => uncapDialog.close());
+uncapDialog.addEventListener('close', () => {
+  if (uncapOpener?.isConnected) uncapOpener.focus();
+  uncapOpener = null;
+});
+
+// --- Import from 4.7 (wizard and Settings) ---
+
+function createImportControl() {
+  const id = uid('import');
+  const input = el('input', { type: 'file', class: 'input-file', id, accept: '.json,application/json', 'aria-describedby': `${id}-hint` });
+  const result = el('p', { class: 'result', hidden: true });
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const show = (text, ok) => {
+      result.textContent = text;
+      result.className = ok ? 'result' : 'error-text';
+      result.hidden = false;
+      announce(text);
+    };
+    try {
+      if (file.size > MAX_IMPORT_BYTES) throw new Error('That file is too large to import.');
+      const snapshot = M.parseJsonFile(await file.text());
+      const answer = await send('import47', { snapshot });
+      if (!answer.ok) throw new Error(answer.error);
+      show(M.importSummary(answer.value), true);
+      await refresh();
+    } catch (error) {
+      show(String(error?.message || error), false);
+    } finally {
+      input.value = '';
+    }
+  });
+  return el('div', { class: 'field' },
+    el('label', { class: 'field-label', for: id }, 'Friend Watch 4.7 download'),
+    el('span', { class: 'hint', id: `${id}-hint` }, M.TEXT.importHint),
+    input,
+    result);
+}
+
+async function exportAll(button) {
+  button.disabled = true;
+  const answer = await send('exportAll');
+  button.disabled = false;
+  if (!answer.ok) { announce(answer.error); return; }
+  download(answer.value, M.exportFileName('all'));
+  announce('Export saved to your downloads.');
+}
+
+// --- Header and tabs ---
+
+const tabs = Object.fromEntries(M.SECTIONS.map((section) => [section, byId(`tab-${section}`)]));
+const panels = Object.fromEntries(M.SECTIONS.map((section) => [section, byId(`panel-${section}`)]));
+const unseenBadge = byId('unseen');
+const checkNowButton = byId('check-now');
+
+function go(section) {
+  if (location.hash !== `#${section}`) location.hash = section;
+  else render();
+}
+
+for (const section of M.SECTIONS) tabs[section].addEventListener('click', () => go(section));
+
+byId('tabs').addEventListener('keydown', (event) => {
+  const visible = M.SECTIONS.map((section) => tabs[section]).filter((tab) => !tab.hidden);
+  const index = visible.indexOf(document.activeElement);
+  if (index < 0) return;
+  const targets = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: visible.length - 1 };
+  if (!(event.key in targets)) return;
+  event.preventDefault();
+  const next = visible[(targets[event.key] + visible.length) % visible.length];
+  next.focus();
+  go(next.dataset.section);
+});
+
+checkNowButton.addEventListener('click', async () => {
+  if (state.snapshot && !state.snapshot.meta.setupDone) {
+    announce('Checks start when you finish setup.');
+    return;
+  }
+  checkNowButton.disabled = true;
+  const answer = await send('checkNow');
+  if (!answer.ok) announce(answer.error);
+  setTimeout(() => { checkNowButton.disabled = false; }, 3000);
+  scheduleRefresh(DEBOUNCE_MS);
+});
+
+function renderHeader(snap) {
+  setStatus(snap.statusText || '', snap.meta.status?.state || 'setting-up');
+  const unseen = Number(snap.meta.unseen) || 0;
+  unseenBadge.hidden = unseen === 0;
+  unseenBadge.textContent = '';
+  if (unseen) unseenBadge.append(String(unseen), el('span', { class: 'visually-hidden' }, ' new'));
+  document.title = unseen ? `(${unseen}) Watch · Insta Toolbox` : 'Watch · Insta Toolbox';
+}
+
+// On narrow screens the tab strip scrolls sideways; keep the selected tab in it.
+function revealTab(tab) {
+  const strip = tab.parentElement;
+  const box = strip.getBoundingClientRect();
+  const rect = tab.getBoundingClientRect();
+  if (rect.left < box.left) strip.scrollLeft -= box.left - rect.left + 8;
+  else if (rect.right > box.right) strip.scrollLeft += rect.right - box.right + 8;
+}
+
+function showSection(section, snap) {
+  tabs.setup.hidden = snap.meta.setupDone && section !== 'setup';
+  for (const name of M.SECTIONS) {
+    const selected = name === section;
+    panels[name].hidden = !selected;
+    tabs[name].setAttribute('aria-selected', String(selected));
+    tabs[name].tabIndex = selected ? 0 : -1;
+  }
+  revealTab(tabs[section]);
+}
+
+function focusSectionHeading(section) {
+  panels[section].querySelector('.panel-title')?.focus();
+}
+
+// --- Feed ---
+
+const feedList = byId('feed-list');
+const feedFilters = byId('feed-filters');
+const markSeenButton = byId('mark-seen');
+
+for (const filter of M.FEED_FILTERS) {
+  feedFilters.append(el('button', {
+    type: 'button', class: 'pill', 'aria-pressed': String(filter.id === state.filter), dataset: { filter: filter.id },
+    onclick: () => {
+      state.filter = filter.id;
+      for (const button of feedFilters.children) button.setAttribute('aria-pressed', String(button.dataset.filter === filter.id));
+      render();
+    },
+  }, filter.label));
+}
+
+markSeenButton.addEventListener('click', async () => {
+  markSeenButton.disabled = true;
+  const answer = await send('markSeen', {});
+  announce(answer.ok ? 'All changes marked as seen.' : answer.error);
+  await refresh();
+});
+
+let tipCounter = 0;
+
+function eventRow(event, { withDate = false } = {}) {
+  const unseen = event.seen === false;
+  const row = el('li', { class: `event${unseen ? ' is-unseen' : ''}${event.status === 'maybe' ? ' is-maybe' : ''}` });
+  row.append(el('p', { class: 'event-text' }, unseen ? el('span', { class: 'visually-hidden' }, 'New: ') : null, event.text || ''));
+  const meta = el('div', { class: 'event-meta' },
+    el('time', { datetime: isoTime(event.at) }, withDate ? M.formatWhen(event.at) : M.formatTime(event.at)));
+  if (event.status === 'maybe') {
+    const tipId = `maybe-tip-${++tipCounter}`;
+    meta.append(
+      el('span', { class: 'maybe-wrap', tabindex: '0', 'aria-describedby': tipId, dataset: { key: `maybe:${event.id}` } },
+        el('span', { class: 'chip chip-maybe' }, 'maybe')),
+      el('span', { class: 'tip', id: tipId }, M.TEXT.maybeTip),
+    );
+  }
+  if (event.imported) meta.append(el('span', { class: 'chip' }, 'From 4.7'));
+  for (const name of M.eventPeople(event)) meta.append(profileLink(name, `link:${event.id}:${name}`));
+  row.append(meta);
+  const kept = M.keptText(event);
+  if (kept !== null) row.append(el('blockquote', { class: 'kept-text' }, kept));
+  if (event.type === 'dm' && event.message?.hasMedia) row.append(keptMediaFigure(event.message.id));
+  return row;
+}
+
+// A saved preview or copy of an unsent photo or video, loaded on demand.
+const keptMediaCache = new Map();
+function keptMediaFigure(messageId) {
+  const figure = el('figure', { class: 'kept-media' }, el('figcaption', {}, 'Looking for a saved copy…'));
+  const fill = (media) => {
+    if (!media?.dataUrl || !/^data:(image|video)\//.test(media.dataUrl)) {
+      figure.replaceChildren(el('figcaption', {}, 'No copy was saved (it was unsent before Watch could save it, or copies are off).'));
+      return;
+    }
+    const isVideo = media.dataUrl.startsWith('data:video/');
+    const node = document.createElement(isVideo ? 'video' : 'img');
+    node.src = media.dataUrl;
+    if (isVideo) node.controls = true; else node.alt = 'Saved copy of the unsent photo';
+    figure.replaceChildren(node, el('figcaption', {}, 'Saved copy'));
+  };
+  if (keptMediaCache.has(messageId)) fill(keptMediaCache.get(messageId));
+  else {
+    void send('keptMedia', { messageId }).then((answer) => {
+      const media = answer.ok ? answer.value : null;
+      keptMediaCache.set(messageId, media);
+      fill(media);
+    });
+  }
+  return figure;
+}
+
+function renderFeed(snap) {
+  markSeenButton.disabled = !(Number(snap.meta.unseen) > 0);
+  const events = M.filterEvents(snap.events, state.filter);
+  const older = byId('feed-older');
+  older.hidden = !(snap.totalEvents > (snap.events || []).length);
+  older.textContent = M.TEXT.feedOlder;
+  const signature = [state.filter, M.dayKey(Date.now()), events.map((event) => [event.id, event.status, event.seen, event.text])];
+  if (!changed('feed', signature)) return;
+  if (!events.length) {
+    const anyEvents = M.feedEvents(snap.events).length > 0;
+    rebuild(feedList, [el('p', { class: 'empty' }, anyEvents ? M.TEXT.feedFilterEmpty : M.TEXT.feedEmpty)]);
+    return;
+  }
+  rebuild(feedList, M.groupByDay(events).map((group) => {
+    const headingId = `day-${group.key}`;
+    return el('section', { class: 'day', 'aria-labelledby': headingId },
+      el('h3', { class: 'day-title', id: headingId }, group.label),
+      el('ul', { class: 'events' }, group.events.map((event) => eventRow(event))));
+  }));
+}
+
+// --- People ---
+
+const peopleCards = byId('people-cards');
+const peopleLimit = createLimitControls();
+const peoplePicker = createPicker();
+byId('people-limit').append(peopleLimit.root);
+byId('people-picker').append(peoplePicker.root);
+
+function focusKey(container, key) {
+  if (!key) return;
+  [...container.querySelectorAll('[data-key]')].find((node) => node.dataset.key === key)?.focus();
+}
+
+function personCard(person) {
+  const summary = M.personSummary(person);
+  const card = el('li', { class: 'card person' },
+    el('h3', { class: 'card-title' }, profileLink(person.username, `person:${person.id}`), person.isOwner ? el('span', { class: 'chip' }, 'You') : null),
+    el('p', { class: 'counts' }, summary.countsText),
+    summary.reads.map((line) => el('p', { class: 'muted small' }, line)),
+    summary.partialNote ? el('p', { class: 'muted small' }, summary.partialNote) : null,
+    summary.errorText ? el('p', { class: 'error-text small' }, summary.errorText) : null,
+    summary.unavailableText ? el('p', { class: 'warn-text small' }, summary.unavailableText) : null);
+  if (!person.isOwner) {
+    card.append(removeControls(person, (key) => {
+      state.signatures.people = null;
+      renderPeople(state.snapshot);
+      if (key) focusKey(peopleCards, key);
+      else focusSectionHeading('people');
+    }));
+  }
+  return card;
+}
+
+function renderPeople(snap) {
+  peopleLimit.update();
+  peoplePicker.update();
+  const people = snap.people || [];
+  const signature = [Math.floor(Date.now() / 60_000), state.confirmRemove, people];
+  if (changed('people', signature)) {
+    rebuild(peopleCards, people.length
+      ? people.map(personCard)
+      : [el('li', { class: 'empty' }, M.TEXT.noPeople)]);
+  }
+  const rows = M.unavailableRows(snap.meta.unavailable);
+  byId('unavailable-block').hidden = rows.length === 0;
+  if (changed('unavailable', [Math.floor(Date.now() / 60_000), rows])) {
+    rebuild(byId('unavailable-list'), rows.map((row) => el('li', { class: 'plain-row' },
+      row.username ? profileLink(row.username, `gone:${row.id}`) : el('span', {}, 'An account'),
+      el('span', { class: 'muted small' }, row.text))));
+  }
+}
+
+// --- Kept ---
+
+const keptList = byId('kept-list');
+byId('kept-note').textContent = M.TEXT.keptNote;
+byId('kept-search').addEventListener('input', (event) => {
+  state.keptQuery = event.currentTarget.value;
+  render();
+});
+
+function renderKept(snap) {
+  const events = M.keptEvents(snap.events, state.keptQuery);
+  const signature = [state.keptQuery, M.dayKey(Date.now()), events.map((event) => [event.id, event.seen, event.text])];
+  if (!changed('kept', signature)) return;
+  if (!events.length) {
+    rebuild(keptList, [el('li', { class: 'empty' }, state.keptQuery.trim() ? M.TEXT.keptNoMatch : M.TEXT.keptEmpty)]);
+    return;
+  }
+  rebuild(keptList, events.map((event) => eventRow(event, { withDate: true })));
+}
+
+// --- Log ---
+
+const logList = byId('log-list');
+byId('log-requests').addEventListener('change', (event) => {
+  state.showRequests = event.currentTarget.checked;
+  render();
+});
+byId('log-export').addEventListener('click', () => {
+  if (!state.snapshot) return;
+  download(M.logExport(state.snapshot), M.exportFileName('log'));
+  announce('Log saved to your downloads.');
+});
+
+function renderLog(snap) {
+  const rows = M.logRows(snap, { showRequests: state.showRequests });
+  const signature = [state.showRequests, M.dayKey(Date.now()), rows.length, rows[0]?.at, rows[0]?.name];
+  if (!changed('log', signature)) return;
+  if (!rows.length) {
+    rebuild(logList, [el('li', { class: 'empty' }, M.TEXT.logEmpty)]);
+    return;
+  }
+  rebuild(logList, rows.map((row) => el('li', { class: `log-row log-${row.kind}${row.ok ? '' : ' is-failed'}` },
+    el('time', { class: 'log-time', datetime: isoTime(row.at) }, M.formatWhen(row.at)),
+    el('span', { class: 'log-name' }, row.name),
+    row.kind === 'job' ? el('span', { class: 'log-outcome' }, [row.outcomeText, row.duration].filter(Boolean).join(' · ')) : null,
+    row.kind === 'request' ? el('span', { class: 'log-detail' }, row.detail) : null)));
+}
+
+// --- Settings ---
+
+const settingsBody = byId('settings-body');
+let settingsLimit = null;
+
+function settingsGet(path) {
+  const settings = state.snapshot?.meta?.settings || {};
+  if (path === 'retentionChoice') return M.retentionChoice(settings.retention);
+  if (path === 'customDays') return Number.isInteger(settings.retention?.feedDays) ? settings.retention.feedDays : '';
+  return M.getPath(settings, path);
+}
+
+async function settingsSet(path, value) {
+  const gated = await permissionGate(path, value);
+  const meta = state.snapshot?.meta;
+  if (!meta) return;
+  const patch = M.settingPatch(path, gated.value, meta.settings);
+  if (!patch) {
+    announce(M.settingError(path));
+    state.settingsCtx.sync();
+    return;
+  }
+  meta.settings = M.mergeSettings(meta.settings, patch);
+  state.settingsCtx.sync();
+  const answer = await send('updateSettings', { patch });
+  announce(answer.ok ? (gated.message || 'Saved.') : answer.error);
+  await refresh();
+}
+
+function settingsBlock(title, ...children) {
+  const id = uid('settings');
+  return el('section', { class: 'settings-block', 'aria-labelledby': id }, el('h3', { id }, title), children);
+}
+
+function buildSettings() {
+  const ctx = createCtx({ get: settingsGet, set: settingsSet });
+  state.settingsCtx = ctx;
+  settingsLimit = createLimitControls();
+
+  const exportButton = el('button', { type: 'button', class: 'btn' }, 'Export all Watch data');
+  exportButton.addEventListener('click', () => exportAll(exportButton));
+
+  const clearId = uid('clear');
+  const clearInput = el('input', { class: 'input', id: clearId, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${clearId}-hint` });
+  const clearButton = el('button', { type: 'button', class: 'btn danger', disabled: true }, 'Clear all Watch data');
+  clearInput.addEventListener('input', () => { clearButton.disabled = !M.clearConfirmed(clearInput.value); });
+  clearButton.addEventListener('click', async () => {
+    if (!M.clearConfirmed(clearInput.value)) return;
+    clearButton.disabled = true;
+    const answer = await send('clearAll', { confirm: 'clear-watch' });
+    if (!answer.ok) { announce(answer.error); clearButton.disabled = false; return; }
+    clearInput.value = '';
+    state.wizard = { step: 0, draft: null, ctx: null };
+    state.signatures = {};
+    announce('All Watch data is cleared.');
+    await refresh();
+    go('setup');
+  });
+
+  const desktop = checkField(ctx, 'desktopMirror', 'Send changes to the Insta Toolbox desktop app', M.TEXT.desktopNeedsApp);
+  const perHour = numberField(ctx, 'requestsPerHour', 'Most requests per hour', {
+    min: M.REQUESTS_PER_HOUR.min,
+    max: M.REQUESTS_PER_HOUR.max,
+    hint: `From ${M.REQUESTS_PER_HOUR.min} to ${M.REQUESTS_PER_HOUR.max}; 240 to start. Fewer requests means slower checks and less chance Instagram asks Watch to slow down.`,
+  });
+
+  settingsBody.replaceChildren(
+    settingsBlock('What to watch', trackControls(ctx)),
+    settingsBlock('What to keep', keepControls(ctx)),
+    settingsBlock('Alerts', alertControls(ctx)),
+    settingsBlock('How long to keep changes', retentionControls(ctx)),
+    settingsBlock('How often to check', cadenceControls(ctx)),
+    settingsBlock('People', settingsLimit.root),
+    settingsBlock('Requests to Instagram', perHour),
+    settingsBlock('After Chrome closes', backgroundControls(ctx)),
+    settingsBlock('Desktop app', desktop),
+    settingsBlock('Your data',
+      el('div', { class: 'field' }, exportButton, el('span', { class: 'hint' }, 'A JSON file with every change, list and setting.')),
+      createImportControl()),
+    settingsBlock('Setup', el('button', {
+      type: 'button', class: 'btn',
+      onclick: () => { state.wizard = { step: 0, draft: null, ctx: null }; go('setup'); },
+    }, 'Run setup again')),
+    settingsBlock('Clear all Watch data',
+      el('p', { class: 'muted', id: `${clearId}-hint` }, M.TEXT.clearHint),
+      el('div', { class: 'field' }, el('label', { class: 'field-label', for: clearId }, 'Type clear to confirm'), clearInput),
+      clearButton),
+  );
+}
+
+function renderSettings() {
+  if (!state.settingsCtx) buildSettings();
+  state.settingsCtx.sync();
+  settingsLimit.update();
+}
+
+// --- Setup wizard ---
+
+const wizard = {
+  count: byId('wizard-count'),
+  progress: byId('wizard-progress'),
+  title: byId('wizard-title'),
+  intro: byId('wizard-intro'),
+  body: byId('wizard-body'),
+  error: byId('wizard-error'),
+  back: byId('wizard-back'),
+  next: byId('wizard-next'),
+};
+
+function wizardContext() {
+  const meta = state.snapshot?.meta;
+  const info = M.limitInfo(meta);
+  return { peopleCount: info.count, limit: info.limit, uncapped: info.uncapped };
+}
+
+function showWizardError(message, { tone = 'error' } = {}) {
+  wizard.error.textContent = message || '';
+  wizard.error.className = tone === 'note' ? 'note' : 'error-text';
+  wizard.error.hidden = !message;
+  if (message) announce(message);
+}
+
+async function wizardSet(path, value) {
+  const gated = await permissionGate(path, value);
+  state.wizard.draft = M.setPath(state.wizard.draft, path, gated.value);
+  state.wizard.ctx?.sync();
+  const step = M.WIZARD_STEPS[state.wizard.step];
+  if (gated.message) showWizardError(gated.message, { tone: 'note' });
+  else if (!wizard.error.hidden && M.validateWizardStep(step.id, state.wizard.draft, wizardContext()).ok) showWizardError('');
+}
+
+function accountStep(ctx) {
+  const who = el('p', { class: 'owner' });
+  const help = el('div', { class: 'stack' });
+  const again = el('button', { type: 'button', class: 'btn' }, 'Check again');
+  const after = el('p', { class: 'hint', hidden: true }, M.TEXT.ownerOnFirstCheck);
+  again.addEventListener('click', async () => {
+    again.disabled = true;
+    const answer = await send('checkNow');
+    if (!answer.ok) announce(answer.error);
+    await refresh();
+    again.disabled = false;
+    after.hidden = Boolean(state.snapshot?.meta.owner);
+  });
+  help.append(
+    el('p', {}, M.TEXT.noOwner),
+    el('div', { class: 'button-row' },
+      el('a', { class: 'btn', href: 'https://www.instagram.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Instagram'),
+      again),
+    after);
+  ctx.effects.push(() => {
+    const owner = state.snapshot?.meta.owner;
+    help.hidden = Boolean(owner);
+    who.hidden = !owner;
+    if (owner && changed('wizard-owner', owner)) who.replaceChildren('Signed in as ', profileLink(owner.username, 'owner'), '.');
+  });
+  return [who, help];
+}
+
+function peopleStep(ctx) {
+  const limit = createLimitControls();
+  const picker = createPicker();
+  const watching = el('ul', { class: 'plain-list' });
+  const watchingBlock = el('div', { class: 'stack' }, el('h3', {}, 'Watching'), watching);
+  ctx.effects.push(() => {
+    limit.update();
+    picker.update();
+    const people = state.snapshot?.meta.people || [];
+    watchingBlock.hidden = people.length === 0;
+    if (changed('wizard-people', [state.confirmRemove, people])) {
+      rebuild(watching, people.map((person) => el('li', { class: 'plain-row' },
+        profileLink(person.username, `wperson:${person.id}`),
+        removeControls(person, (key) => {
+          state.signatures['wizard-people'] = null;
+          ctx.sync();
+          if (key) focusKey(watching, key);
+          else wizard.title.focus();
+        }))));
+    }
+  });
+  return [limit.root, picker.root, watchingBlock];
+}
+
+function desktopStep(ctx) {
+  const status = el('p', {});
+  const connect = el('button', { type: 'button', class: 'btn primary' });
+  connect.addEventListener('click', () => { ctx.set('desktopMirror', ctx.get('desktopMirror') !== true); });
+  ctx.effects.push(() => {
+    const on = ctx.get('desktopMirror') === true;
+    status.textContent = on ? 'Watch will send each change to the desktop app.' : 'Not connected.';
+    connect.textContent = on ? 'Disconnect the desktop app' : 'Connect the Insta Toolbox desktop app';
+  });
+  return [el('p', { class: 'note' }, M.TEXT.desktopNeedsApp), status, el('div', { class: 'button-row' }, connect)];
+}
+
+function stepContent(id, ctx) {
+  switch (id) {
+    case 'account': return accountStep(ctx);
+    case 'people': return peopleStep(ctx);
+    case 'track': return trackControls(ctx);
+    case 'keep': return keepControls(ctx);
+    case 'alerts': return alertControls(ctx);
+    case 'retention': return retentionControls(ctx);
+    case 'cadence': return cadenceControls(ctx);
+    case 'background': return backgroundControls(ctx);
+    case 'import': return [createImportControl()];
+    case 'desktop': return desktopStep(ctx);
+    default: return [];
+  }
+}
+
+function buildWizardStep() {
+  const index = state.wizard.step;
+  const step = M.WIZARD_STEPS[index];
+  const total = M.WIZARD_STEPS.length;
+  const ctx = createCtx({ get: (path) => M.getPath(state.wizard.draft, path), set: wizardSet });
+  state.wizard.ctx = ctx;
+  state.signatures['wizard-owner'] = null;
+  state.signatures['wizard-people'] = null;
+  wizard.count.textContent = `Step ${index + 1} of ${total}`;
+  wizard.progress.style.width = `${Math.round(((index + 1) / total) * 100)}%`;
+  wizard.title.textContent = step.title;
+  wizard.intro.textContent = step.intro;
+  wizard.body.replaceChildren(...stepContent(step.id, ctx));
+  wizard.back.disabled = index === 0;
+  wizard.next.textContent = index === total - 1 ? 'Finish' : 'Next';
+  showWizardError('');
+  ctx.sync();
+}
+
+function goToStep(index) {
+  state.wizard.step = Math.max(0, Math.min(M.WIZARD_STEPS.length - 1, index));
+  buildWizardStep();
+  wizard.title.focus();
+}
+
+wizard.back.addEventListener('click', () => goToStep(state.wizard.step - 1));
+
+wizard.next.addEventListener('click', async () => {
+  const step = M.WIZARD_STEPS[state.wizard.step];
+  const check = M.validateWizardStep(step.id, state.wizard.draft, wizardContext());
+  if (!check.ok) { showWizardError(check.message); return; }
+  // The recommended keep mode is preselected, so its image permission is
+  // asked for here, inside this click, when no radio click asked already.
+  if (step.id === 'keep' && M.MEDIA_KEEP_MODES.includes(state.wizard.draft.keep)) {
+    const gated = await permissionGate('keep', state.wizard.draft.keep);
+    if (gated.value !== state.wizard.draft.keep) {
+      state.wizard.draft = M.setPath(state.wizard.draft, 'keep', gated.value);
+      state.wizard.ctx?.sync();
+      showWizardError(gated.message, { tone: 'note' });
+      return;
+    }
+  }
+  if (state.wizard.step < M.WIZARD_STEPS.length - 1) { goToStep(state.wizard.step + 1); return; }
+  const all = M.validateWizard(state.wizard.draft, wizardContext());
+  if (!all.ok) { goToStep(all.step); showWizardError(all.message); return; }
+  wizard.next.disabled = true;
+  let answer = await send('updateSettings', { patch: M.buildSettingsPatch(state.wizard.draft) });
+  if (answer.ok) answer = await send('completeSetup');
+  wizard.next.disabled = false;
+  if (!answer.ok) { showWizardError(answer.error); return; }
+  state.wizard = { step: 0, draft: null, ctx: null };
+  announce('Setup is done. Watch is starting its first check.');
+  state.signatures = {};
+  go('feed');
+  await refresh();
+});
+
+function renderSetup(snap, entered) {
+  if (!state.wizard.draft) {
+    state.wizard.draft = M.wizardDraft(snap.meta.settings);
+    state.wizard.step = 0;
+    buildWizardStep();
+  } else if (entered || !state.wizard.ctx) {
+    buildWizardStep();
+  } else {
+    state.wizard.ctx.sync();
+  }
+}
+
+// --- Render ---
+
+function render({ fromHash = false } = {}) {
+  const snap = state.snapshot;
+  if (!snap) return;
+  renderHeader(snap);
+  const section = M.sectionFromHash(location.hash, snap.meta.setupDone);
+  const entered = section !== state.section;
+  state.section = section;
+  showSection(section, snap);
+  if (section === 'setup') renderSetup(snap, entered);
+  else if (section === 'feed') renderFeed(snap);
+  else if (section === 'people') renderPeople(snap);
+  else if (section === 'kept') renderKept(snap);
+  else if (section === 'log') renderLog(snap);
+  else if (section === 'settings') renderSettings();
+  if (entered && fromHash && !document.activeElement?.matches?.('[role="tab"]')) focusSectionHeading(section);
+}
+
+window.addEventListener('hashchange', () => render({ fromHash: true }));
+
+// --- Start ---
+
+if (!hasWorker) {
+  setStatus(M.TEXT.noExtension, 'needs-you');
+  checkNowButton.disabled = true;
+} else {
+  chromeApi.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && Object.keys(changes).some((key) => key.startsWith('watch5:'))) scheduleRefresh();
+  });
+  setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleRefresh(0); });
+  refresh();
+}

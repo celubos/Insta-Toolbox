@@ -59,18 +59,29 @@ Tampermonkey checks the stable release URL in the script metadata. To update imm
 
 Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**. Clear storage for `instagram.com` only if you also intend to remove locally saved overlay preferences and data.
 
-## Chrome extension
+## Chrome extension (5.0, recommended for Watch)
 
-1. [Download the extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip).
+The extension runs everything the Tampermonkey script does, plus [Watch](WATCH.md), which checks in the background with no Instagram tab open. Use either the extension or the Tampermonkey script, not both. If both are installed, only the first to load shows the toolbox.
+
+1. [Download the extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox-extension.zip).
 2. Verify its SHA-256 checksum as described below.
 3. Extract the ZIP to a permanent folder.
-4. Open `chrome://extensions` and enable **Developer mode**.
+4. Open `chrome://extensions` and turn on **Developer mode** (top right).
 5. Select **Load unpacked** and choose the extracted folder.
-6. Open or reload Instagram.
+6. The Watch setup opens in a new tab. Follow its steps, then open or reload Instagram.
 
-Chrome does not load an unpacked extension directly from the ZIP. Keep the extracted folder in place while the extension is installed.
+Chrome does not load an unpacked extension directly from the ZIP, so keep the extracted folder in place while the extension is installed.
 
-To remove it, open `chrome://extensions`, select **Remove**, and delete the extracted folder if you no longer need it.
+An unpacked extension cannot update itself. When a new release comes out:
+
+1. Download and extract the new ZIP over the same folder.
+2. Select the reload arrow on the extension's card in `chrome://extensions`.
+
+Your Watch data stays.
+
+To remove it, open `chrome://extensions`, select **Remove**, and delete the extracted folder if you no longer need it. Removing the extension deletes its stored Watch data. Export it first from Watch settings if you want to keep it.
+
+The older [4.3.1 extension ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip) is still attached to its own release for anyone who needs it.
 
 ## Windows desktop app
 

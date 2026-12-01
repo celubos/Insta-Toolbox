@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   retention: Object.freeze({ feedDays: null, logDays: 30 }),
   alerts: Object.freeze({ notification: true, badge: true, sound: false, dailySummary: false, summaryHour: 20 }),
   runWhenChromeClosed: false,
+  desktopMirror: false,
 });
 
 export function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {

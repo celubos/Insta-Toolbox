@@ -288,6 +288,61 @@ See [4.3.9 acceptance](./acceptance/4.3.9.md).
 
 The application is MIT licensed. Source provenance and third-party licenses are recorded in `THIRD_PARTY_NOTICES.md`. Release archives include the license and notices.
 
+## 5.0.0 Watch boundary
+
+Watch replaces Friend Watch. The 4.3.1 extension in `extension/` is unchanged and keeps its own gates. The 5.0 extension is a separate package built from `browser-extension/` by `scripts/build-browser-extension.mjs`.
+
+### Permissions
+
+| Permission | Status |
+|---|---|
+| `alarms`, `declarativeNetRequestWithHostAccess`, `notifications`, `offscreen`, `storage`, `unlimitedStorage` | Required |
+| `background` | Optional; asked for only when the user chooses to keep checking after Chrome closes |
+| `nativeMessaging` | Optional; asked for only for the desktop mirror |
+| Host access to `https://www.instagram.com/*` | The only host access |
+| Instagram's media hosts | Optional, for media copies only |
+
+The build refuses:
+
+- `cookies`, `webRequest`, `webRequestBlocking`, `debugger`, `scripting`, `history`, `tabs` and `management`;
+- any other host;
+- web-accessible resources;
+- `eval`.
+
+### Reads
+
+Every request goes through `extension/watch/client.js` and the allowlist in `extension/watch/allowlist.js`.
+
+| Kind | What is allowed |
+|---|---|
+| GET | The home page, a profile page, the friendships list by numeric ID, and the stories tray |
+| GraphQL POST | `/api/graphql` for two of Instagram's own read-only queries, by exact name: `PolarisDirectInboxQuery` and `IGDThreadDetailQuery` |
+
+GraphQL limits:
+
+- Names containing Mutation, Send, Mark, Seen, Delete, Unsend, Remove, Create, Update, Follow, Like or React are refused before a request is built.
+- So are variables carrying `tasks`, `input`, `message`, `text` or `mark_as_read`.
+- Live testing on 2026-12-01 confirmed that these reads leave chats unread and stories unwatched.
+- The page tokens these reads need (`fb_dtsg`, `lsd`, `csrf_token`) are taken from the home page HTML the worker fetches. Browser storage and request headers are never read.
+
+### The header rule
+
+Instagram rejects GraphQL that does not look like its own page. One declarativeNetRequest session rule sets `Origin`, `Referer` and `Sec-Fetch-Site` for requests to `www.instagram.com`. Its condition is `initiatorDomains: [<this extension's ID>]`, so page requests are never touched, and no other header is set.
+
+### Learning query IDs
+
+`query-learner.js` runs in Instagram's page world. When the page itself requests one of the two allowed queries, it records only the friendly name, `doc_id` and variables. It never reads tokens, headers or answers. The worker accepts these only from `https://www.instagram.com/` senders, and only for allowlisted names.
+
+### Storage, logging and the mirror
+
+- **Storage.** The worker is the only writer. The request log keeps route, status, timing, size and outcome, never response content.
+- **Desktop mirror.** It receives change summaries only.
+- **Pacing.** Every read counts against an hourly budget. Rate limits pause all reads for 15 minutes, then 1, 3 and 6 hours. Challenges, sign-outs and a different signed-in account stop checks until the user acts.
+
+### Tampermonkey lite
+
+The Tampermonkey lite mode runs the same engine in one tab under a Web Lock. It keeps the exact `@grant` list and contains no `fetch(` call of its own; the engine receives the page's fetch. DM tracking stays off, because lite cannot learn query IDs.
+
 ## 4.6.0 Friend Watch boundary
 
 Friend Watch reads the signed-in account through the 4.5.0 binding and up to

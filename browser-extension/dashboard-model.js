@@ -1,0 +1,737 @@
+// Watch dashboard: the pure parts. Grouping, filters, wording, the settings
+// patch and the setup checks live here, with no DOM and no chrome.* calls, so
+// they run under node:test. dashboard.js does the DOM work and the messaging.
+
+const MINUTE = 60_000;
+
+export const SECTIONS = Object.freeze(['setup', 'feed', 'people', 'kept', 'log', 'settings']);
+
+// --- Settings vocabulary (mirrors extension/watch/scheduler.js and engine.js) ---
+
+export const CADENCES = Object.freeze(['adaptive', 'fixed']);
+export const FIXED_MINUTES = Object.freeze([15, 30, 60, 120, 360]);
+export const DM_POLL_MINUTES = Object.freeze([2, 5, 15, 30]);
+export const DM_SCOPES = Object.freeze(['all', 'one-to-one', 'chosen']);
+export const KEEP_MODES = Object.freeze(['media', 'thumbnail', 'text', 'record']);
+export const MEDIA_KEEP_MODES = Object.freeze(['media', 'thumbnail']);
+export const TRACK_KEYS = Object.freeze(['yourLists', 'friendLists', 'dms', 'stories', 'posts']);
+export const ALERT_FLAGS = Object.freeze(['notification', 'badge', 'sound', 'dailySummary']);
+export const RETENTION_CHOICES = Object.freeze(['forever', 'year', 'custom']);
+export const REQUESTS_PER_HOUR = Object.freeze({ min: 30, max: 1000 });
+export const CUSTOM_DAYS = Object.freeze({ min: 1, max: 3650 });
+export const DEFAULT_LOG_DAYS = 30;
+export const DEFAULT_CUSTOM_DAYS = 90;
+export const DM_QUERY_NAMES = Object.freeze(['PolarisDirectInboxQuery', 'IGDThreadDetailQuery']);
+export const MEDIA_ORIGINS = Object.freeze(['https://*.cdninstagram.com/*', 'https://*.fbcdn.net/*']);
+const LISTS = Object.freeze(['followers', 'following']);
+
+export const TRACK_OPTIONS = Object.freeze([
+  { key: 'yourLists', label: 'Your follows and followers' },
+  { key: 'friendLists', label: 'Friends\' follows and followers' },
+  { key: 'dms', label: 'Unsent DMs' },
+  { key: 'stories', label: 'Deleted stories', hint: 'Stories from the people you watch.' },
+  { key: 'posts', label: 'Fewer posts', hint: 'A post count went down: a post was deleted or archived.' },
+]);
+
+export const DM_SCOPE_OPTIONS = Object.freeze([
+  { value: 'all', label: 'All chats' },
+  { value: 'one-to-one', label: 'One-to-one chats only' },
+  { value: 'chosen', label: 'Chosen chats' },
+]);
+
+export const KEEP_OPTIONS = Object.freeze([
+  { value: 'media', label: 'Full media copy', hint: 'Text, plus a copy of photos and videos. Uses the most space.' },
+  { value: 'thumbnail', label: 'Text plus thumbnail (recommended)', hint: 'Message text and a small preview image.' },
+  { value: 'text', label: 'Text only', hint: 'Message text, no images.' },
+  { value: 'record', label: 'Record only', hint: 'Who and when, without the message text.' },
+]);
+
+export const ALERT_OPTIONS = Object.freeze([
+  { key: 'notification', label: 'Windows notification' },
+  { key: 'badge', label: 'Toolbar badge', hint: 'The number of new changes on the Watch icon.' },
+  { key: 'sound', label: 'Sound' },
+  { key: 'dailySummary', label: 'Daily summary', hint: 'One notification a day with the last 24 hours of changes.' },
+]);
+
+export const RETENTION_OPTIONS = Object.freeze([
+  { value: 'forever', label: 'Keep changes forever, and the detailed log for 30 days (recommended)' },
+  { value: 'year', label: 'Keep changes for 1 year' },
+  { value: 'custom', label: 'Keep changes for a number of days' },
+]);
+
+export const CADENCE_OPTIONS = Object.freeze([
+  { value: 'adaptive', label: 'Adaptive (recommended)', hint: 'Your lists every 15 minutes. Each friend every hour, or every 3 hours when their lists are large.' },
+  { value: 'fixed', label: 'Fixed interval', hint: 'Everyone on the same interval.' },
+]);
+
+export const WIZARD_STEPS = Object.freeze([
+  { id: 'account', title: 'Your Instagram account', intro: 'Watch reads Instagram as the account signed in to this browser.' },
+  { id: 'people', title: 'Pick people to watch', intro: 'Pick people from your followers and following. You are always watched too.' },
+  { id: 'track', title: 'What to watch', intro: 'Choose which changes Watch looks for.' },
+  { id: 'keep', title: 'What to keep', intro: 'When a message is unsent or a story is deleted, Watch can keep what it saw before.' },
+  { id: 'alerts', title: 'Alerts', intro: 'Choose how Watch tells you about changes.' },
+  { id: 'retention', title: 'How long to keep changes', intro: 'Everything stays on this computer. Choose how long Watch keeps it.' },
+  { id: 'cadence', title: 'How often to check', intro: 'Choose how often Watch reads Instagram.' },
+  { id: 'background', title: 'After Chrome closes', intro: 'Watch checks while Chrome is open. It can also keep checking after you close Chrome.' },
+  { id: 'import', title: 'Import from Friend Watch 4.7', intro: 'If you used Friend Watch in Insta Toolbox 4.7, you can bring its history here. This is optional.' },
+  { id: 'desktop', title: 'Desktop app', intro: 'Watch can send each change to the Insta Toolbox desktop app too. This is optional.' },
+]);
+
+export const FEED_FILTERS = Object.freeze([
+  { id: 'all', label: 'All' },
+  { id: 'you', label: 'You' },
+  { id: 'friends', label: 'Friends' },
+  { id: 'dms', label: 'DMs' },
+  { id: 'deletions', label: 'Deletions' },
+]);
+
+// --- Copy used in more than one place ---
+
+export const TEXT = Object.freeze({
+  feedEmpty: 'No changes yet. Watch compares each new read with the last one.',
+  feedFilterEmpty: 'No changes of this kind yet.',
+  feedOlder: 'Older changes are saved but not shown here. Export all from Settings to see them.',
+  maybeTip: 'The next read will confirm this or drop it.',
+  keptEmpty: 'Nothing kept yet.',
+  keptNoMatch: 'Nothing matches your search.',
+  keptNote: 'Watch can\'t catch a message that was sent and unsent between two DM checks.',
+  logEmpty: 'Nothing logged yet. Each check adds a row here.',
+  noOwner: 'Open Instagram in this browser and sign in, then come back.',
+  ownerOnFirstCheck: 'Watch learns your account on its first check, which starts when you finish setup. You can carry on.',
+  noPeople: 'Watch learns your account on its first check.',
+  directoryEmpty: 'Your followers and following show here after Watch reads your lists. You can add people later from People.',
+  dmNotReady: 'DM tracking starts after you open your Instagram inbox once in this browser.',
+  dmReady: 'DM tracking is ready.',
+  noThreads: 'Chats show here after Watch first reads your inbox.',
+  mediaDenied: 'Chrome did not allow loading images from Instagram, so Watch keeps text only.',
+  backgroundDenied: 'Chrome did not allow it, so Watch stops when Chrome closes.',
+  backgroundHint: 'Chrome then stays running in the tray and starts with Windows. To stop it, quit Chrome from the tray icon.',
+  desktopDenied: 'Chrome did not allow connecting to the desktop app.',
+  desktopNeedsApp: 'This needs the Insta Toolbox desktop app installed on this computer.',
+  notConnected: 'Watch did not answer. Try again in a moment.',
+  noExtension: 'Open this page from the Insta Toolbox extension.',
+  importHint: 'Use the file from Friend Watch\'s "Download changes" button.',
+  notJson: 'That file is not a JSON file.',
+  clearHint: 'This deletes every change, list and setting Watch has saved. It can\'t be undone.',
+});
+
+// --- Small helpers ---
+
+const isBool = (value) => typeof value === 'boolean';
+
+function toInt(value) {
+  if (value === null || value === undefined || value === '' || isBool(value)) return null;
+  const number = Number(value);
+  return Number.isInteger(number) ? number : null;
+}
+
+const pad = (number) => String(number).padStart(2, '0');
+
+export function plural(count, one, many = `${one}s`) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+export function cleanUsername(value) {
+  const name = String(value ?? '').trim().replace(/^@/, '');
+  return /^[A-Za-z0-9._]{1,30}$/.test(name) ? name : '';
+}
+
+export function profileUrl(username) {
+  const name = cleanUsername(username);
+  return name ? `https://www.instagram.com/${name}/` : null;
+}
+
+export function getPath(object, path) {
+  return String(path).split('.').reduce((value, key) => (value == null ? undefined : value[key]), object);
+}
+
+// Returns a copy of `object` with `path` set to `value`.
+export function setPath(object, path, value) {
+  const [key, ...rest] = String(path).split('.');
+  const base = object && typeof object === 'object' ? object : {};
+  if (!rest.length) return { ...base, [key]: value };
+  return { ...base, [key]: setPath(base[key], rest.join('.'), value) };
+}
+
+function normalizeQuery(query) {
+  return String(query || '').trim().toLowerCase().replace(/^@/, '');
+}
+
+// Newest first; among equal times, the later-saved one first.
+function newestFirst(items) {
+  return items
+    .map((item, index) => [item, index])
+    .sort((a, b) => (Number(b[0].at) || 0) - (Number(a[0].at) || 0) || b[1] - a[1])
+    .map(([item]) => item);
+}
+
+// --- Sections ---
+
+export function sectionFromHash(hash, setupDone) {
+  const name = String(hash || '').replace(/^#/, '').trim().toLowerCase();
+  if (SECTIONS.includes(name)) return name;
+  return setupDone ? 'feed' : 'setup';
+}
+
+// --- Times ---
+
+export function dayKey(at) {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function dayLabel(at, now = Date.now(), locale = undefined) {
+  const today = new Date(now);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const key = dayKey(at);
+  if (key === dayKey(today)) return 'Today';
+  if (key === dayKey(yesterday)) return 'Yesterday';
+  const date = new Date(at);
+  const sameYear = date.getFullYear() === today.getFullYear();
+  return date.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+
+export function formatTime(at, locale = undefined) {
+  return new Date(at).toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+}
+
+export function formatDate(at, locale = undefined) {
+  return new Date(at).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// A time on today's rows; a short date and time on older ones.
+export function formatWhen(at, now = Date.now(), locale = undefined) {
+  if (dayKey(at) === dayKey(now)) return formatTime(at, locale);
+  return new Date(at).toLocaleString(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+export function formatAgo(at, now = Date.now()) {
+  if (!Number.isFinite(at) || at <= 0) return 'never';
+  const minutes = Math.floor((now - at) / MINUTE);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
+export function formatDuration(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value < 1000) return `${Math.round(value)} ms`;
+  if (value < MINUTE) return `${(value / 1000).toFixed(1)} s`;
+  return `${Math.round(value / MINUTE)} min`;
+}
+
+export function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function minutesLabel(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return hours === 1 ? '1 hour' : `${hours} hours`;
+}
+
+export function hourLabel(hour, locale = undefined) {
+  return new Date(2000, 0, 1, hour).toLocaleTimeString(locale, { hour: 'numeric' });
+}
+
+export function formatHours(hours) {
+  if (!Number.isFinite(hours) || hours <= 0) return '';
+  if (hours < 1) return plural(Math.max(1, Math.round(hours * 60)), 'minute');
+  const rounded = Math.round(hours * 10) / 10;
+  return rounded === 1 ? '1 hour' : `${rounded} hours`;
+}
+
+// --- Feed ---
+
+export function isDropped(event) {
+  return event?.status === 'dropped';
+}
+
+// Dropped "maybe" changes never reach the feed; the log keeps a note.
+export function feedEvents(events) {
+  return (Array.isArray(events) ? events : []).filter((event) => event && !isDropped(event));
+}
+
+export function matchesFilter(event, filter = 'all') {
+  switch (filter) {
+    case 'you': return event.type === 'follow' && event.subject?.isOwner === true;
+    case 'friends': return event.type === 'follow' && event.subject?.isOwner !== true;
+    case 'dms': return event.type === 'dm';
+    case 'deletions': return (event.type === 'dm' && event.change === 'unsent')
+      || (event.type === 'story' && event.change === 'deleted')
+      || (event.type === 'post' && event.change === 'fewer-posts');
+    default: return true;
+  }
+}
+
+export function filterEvents(events, filter = 'all') {
+  return newestFirst(feedEvents(events).filter((event) => matchesFilter(event, filter)));
+}
+
+// [{ key, label, events }] newest day first, newest event first in each day.
+export function groupByDay(events, { now = Date.now(), locale = undefined } = {}) {
+  const groups = [];
+  const byKey = new Map();
+  for (const event of newestFirst(events || [])) {
+    const key = dayKey(event.at);
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, label: dayLabel(event.at, now, locale), events: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.events.push(event);
+  }
+  return groups;
+}
+
+// Usernames worth a profile link: the friend whose list changed, then the
+// account that changed. Never the old name of a renamed account.
+export function eventPeople(event) {
+  const names = [];
+  const add = (value) => {
+    const name = cleanUsername(value);
+    if (name && !names.includes(name)) names.push(name);
+  };
+  if (event?.type === 'follow' && event.subject && event.subject.isOwner !== true) add(event.subject.username);
+  add(event?.account?.username);
+  return names;
+}
+
+export function keptText(event) {
+  if (event?.type !== 'dm' || !event.message) return null;
+  const text = event.message.text;
+  return typeof text === 'string' && text.length ? text : null;
+}
+
+export function isKept(event) {
+  return (event?.type === 'dm' && event.change === 'unsent')
+    || (event?.type === 'story' && event.change === 'deleted')
+    || (event?.type === 'post' && event.change === 'fewer-posts');
+}
+
+function eventSearchText(event) {
+  return [event.text, keptText(event), event.account?.username, event.account?.previousUsername, event.subject?.username]
+    .filter((part) => typeof part === 'string' && part).join('\n').toLowerCase();
+}
+
+export function keptEvents(events, query = '') {
+  const needle = normalizeQuery(query);
+  return newestFirst(feedEvents(events).filter(isKept).filter((event) => !needle || eventSearchText(event).includes(needle)));
+}
+
+export function unseenText(count) {
+  return count > 0 ? `${count} new` : '';
+}
+
+// --- People ---
+
+export function searchDirectory(directory, query = '', { exclude = [], limit = 20 } = {}) {
+  const needle = normalizeQuery(query);
+  const skip = new Set(exclude);
+  const rows = (Array.isArray(directory) ? directory : [])
+    .filter((entry) => entry && entry.id && cleanUsername(entry.username) && !skip.has(entry.id));
+  const matched = needle ? rows.filter((entry) => entry.username.toLowerCase().includes(needle)) : rows;
+  const rank = (entry) => (needle && entry.username.toLowerCase().startsWith(needle) ? 0 : 1);
+  return [...matched]
+    .sort((a, b) => rank(a) - rank(b) || a.username.localeCompare(b.username))
+    .slice(0, limit);
+}
+
+export function relationText(entry) {
+  if (entry?.followers && entry?.following) return 'Follows you. You follow them.';
+  if (entry?.followers) return 'Follows you.';
+  if (entry?.following) return 'You follow them.';
+  return '';
+}
+
+export function limitInfo(meta) {
+  const count = Array.isArray(meta?.people) ? meta.people.length : 0;
+  const limit = meta?.settings?.friendLimit || 10;
+  const uncapped = meta?.settings?.uncapped === true;
+  return {
+    count,
+    limit,
+    uncapped,
+    full: !uncapped && count >= limit,
+    text: uncapped ? `Watching ${plural(count, 'person', 'people')}. No limit.` : `Watching ${count} of ${limit} people.`,
+  };
+}
+
+// The "unlimited" pop-up estimates a list twice the default size.
+export function uncapEstimateCount(peopleCount, limit = 10) {
+  return Math.max(limit * 2, (Number(peopleCount) || 0) + 1);
+}
+
+export function uncapMessage(count, hours) {
+  const risk = 'More people means more requests to Instagram, which raises the chance it asks Watch to slow down.';
+  const every = formatHours(hours);
+  return every ? `With ${count} people, each friend would be read about every ${every}. ${risk}` : risk;
+}
+
+export const PARTIAL_WORDS = Object.freeze({
+  withheld: 'Instagram held some accounts back',
+  'instagram-limited': 'Instagram cut the list short',
+  'stopped-early': 'the read stopped early',
+  'union-unstable': 'the list kept changing between passes',
+});
+
+const listWord = (list, count) => (list === 'followers' ? (count === 1 ? 'follower' : 'followers') : 'following');
+const listTitle = (list) => (list === 'followers' ? 'Followers' : 'Following');
+
+export function personSummary(person, { now = Date.now(), locale = undefined } = {}) {
+  const status = person?.status || {};
+  // `counts` come from a whole read. Without one, the last read gives a floor.
+  const counts = LISTS.map((list) => {
+    const whole = person?.counts?.[list];
+    if (Number.isFinite(whole)) return `${whole.toLocaleString(locale)} ${listWord(list, whole)}`;
+    const read = status[list];
+    if (!Number.isFinite(read?.count)) return null;
+    return `${read.whole ? '' : 'at least '}${read.count.toLocaleString(locale)} ${listWord(list, read.count)}`;
+  }).filter(Boolean);
+  const reads = LISTS.filter((list) => Number.isFinite(status[list]?.at)).map((list) => {
+    const read = status[list];
+    const when = `${listTitle(list)} read ${formatAgo(read.at, now)}`;
+    if (read.whole) return `${when}, whole.`;
+    const why = PARTIAL_WORDS[read.reason];
+    return `${when}, partial${why ? `: ${why}` : ''}.`;
+  });
+  const partial = LISTS.some((list) => status[list] && status[list].whole === false);
+  const error = status.error;
+  return {
+    countsText: counts.length ? counts.join(' · ') : 'Not read yet.',
+    reads,
+    partialNote: partial ? 'A partial read never marks anyone as removed.' : '',
+    errorText: error?.text ? `${LISTS.includes(error.list) ? `${listTitle(error.list)}: ` : ''}${error.text} Will retry.` : '',
+    unavailableText: status.profile?.exists === false ? 'Instagram says this account is not available.' : '',
+  };
+}
+
+export function unavailableRows(unavailable, { now = Date.now(), locale = undefined } = {}) {
+  return Object.entries(unavailable || {})
+    .map(([id, entry]) => ({
+      id,
+      username: cleanUsername(entry?.username),
+      text: [
+        Number.isFinite(entry?.since) ? `Unavailable since ${formatDate(entry.since, locale)}.` : '',
+        Number.isFinite(entry?.checkedAt) ? `Last checked ${formatAgo(entry.checkedAt, now)}.` : '',
+      ].filter(Boolean).join(' '),
+      since: Number(entry?.since) || 0,
+    }))
+    .sort((a, b) => b.since - a.since);
+}
+
+export function threadLabel(thread) {
+  const names = (thread?.users || []).map((user) => cleanUsername(user?.username)).filter(Boolean).map((name) => `@${name}`);
+  const who = names.length ? names.join(', ') : 'Unnamed chat';
+  return thread?.isGroup ? `${who} (group)` : who;
+}
+
+export function dmTrackingReady(meta) {
+  const queries = meta?.queries || {};
+  return DM_QUERY_NAMES.every((name) => Boolean(queries[name]));
+}
+
+// --- Settings ---
+
+export function retentionFromChoice(choice, customDays) {
+  if (choice === 'forever') return { feedDays: null, logDays: DEFAULT_LOG_DAYS };
+  if (choice === 'year') return { feedDays: 365, logDays: DEFAULT_LOG_DAYS };
+  if (choice === 'custom') {
+    const days = toInt(customDays);
+    if (days === null || days < CUSTOM_DAYS.min || days > CUSTOM_DAYS.max) return null;
+    return { feedDays: days, logDays: Math.min(days, DEFAULT_LOG_DAYS) };
+  }
+  return null;
+}
+
+export function retentionChoice(retention) {
+  const feedDays = retention?.feedDays;
+  if (feedDays === null || feedDays === undefined) return 'forever';
+  if (feedDays === 365) return 'year';
+  return 'custom';
+}
+
+// Cleans a full or partial set of choices into an `updateSettings` patch.
+// Unknown keys and out-of-range values are left out, so the worker keeps its
+// current value for them. Wizard-only fields (retentionChoice, customDays)
+// become `retention`.
+export function buildSettingsPatch(choices = {}) {
+  const patch = {};
+  if (!choices || typeof choices !== 'object') return patch;
+  if (CADENCES.includes(choices.cadence)) patch.cadence = choices.cadence;
+  const fixed = toInt(choices.fixedMinutes);
+  if (FIXED_MINUTES.includes(fixed)) patch.fixedMinutes = fixed;
+  if (choices.track && typeof choices.track === 'object') {
+    const track = {};
+    for (const key of TRACK_KEYS) if (isBool(choices.track[key])) track[key] = choices.track[key];
+    if (Object.keys(track).length) patch.track = track;
+  }
+  const poll = toInt(choices.dmPollMinutes);
+  if (DM_POLL_MINUTES.includes(poll)) patch.dmPollMinutes = poll;
+  if (DM_SCOPES.includes(choices.dmScope)) patch.dmScope = choices.dmScope;
+  if (Array.isArray(choices.dmChosen)) {
+    patch.dmChosen = [...new Set(choices.dmChosen.map(String).filter((id) => /^[A-Za-z0-9_:-]{1,64}$/.test(id)))];
+  }
+  if (KEEP_MODES.includes(choices.keep)) patch.keep = choices.keep;
+  if (isBool(choices.uncapped)) patch.uncapped = choices.uncapped;
+  const perHour = toInt(choices.requestsPerHour);
+  if (perHour !== null && perHour >= REQUESTS_PER_HOUR.min && perHour <= REQUESTS_PER_HOUR.max) patch.requestsPerHour = perHour;
+  if (choices.retentionChoice !== undefined) {
+    const retention = retentionFromChoice(choices.retentionChoice, choices.customDays);
+    if (retention) patch.retention = retention;
+  } else if (choices.retention && typeof choices.retention === 'object') {
+    const retention = {};
+    const { feedDays, logDays } = choices.retention;
+    if (feedDays === null) retention.feedDays = null;
+    else if (toInt(feedDays) !== null && toInt(feedDays) >= CUSTOM_DAYS.min && toInt(feedDays) <= CUSTOM_DAYS.max) retention.feedDays = toInt(feedDays);
+    if (toInt(logDays) !== null && toInt(logDays) >= CUSTOM_DAYS.min && toInt(logDays) <= CUSTOM_DAYS.max) retention.logDays = toInt(logDays);
+    if (Object.keys(retention).length) patch.retention = retention;
+  }
+  if (choices.alerts && typeof choices.alerts === 'object') {
+    const alerts = {};
+    for (const key of ALERT_FLAGS) if (isBool(choices.alerts[key])) alerts[key] = choices.alerts[key];
+    const hour = toInt(choices.alerts.summaryHour);
+    if (hour !== null && hour >= 0 && hour <= 23) alerts.summaryHour = hour;
+    if (Object.keys(alerts).length) patch.alerts = alerts;
+  }
+  if (isBool(choices.runWhenChromeClosed)) patch.runWhenChromeClosed = choices.runWhenChromeClosed;
+  if (isBool(choices.desktopMirror)) patch.desktopMirror = choices.desktopMirror;
+  return patch;
+}
+
+// The patch for one control in Settings, or null when the value is not valid.
+export function settingPatch(path, value, settings = {}) {
+  let patch;
+  if (path === 'retentionChoice') {
+    const current = settings?.retention?.feedDays;
+    const days = Number.isInteger(current) && current !== 365 ? current : DEFAULT_CUSTOM_DAYS;
+    patch = buildSettingsPatch({ retentionChoice: value, customDays: days });
+  } else if (path === 'customDays') {
+    patch = buildSettingsPatch({ retentionChoice: 'custom', customDays: value });
+  } else {
+    patch = buildSettingsPatch(setPath({}, path, value));
+  }
+  return Object.keys(patch).length ? patch : null;
+}
+
+export function settingError(path) {
+  if (path === 'requestsPerHour') return `Enter a whole number from ${REQUESTS_PER_HOUR.min} to ${REQUESTS_PER_HOUR.max}.`;
+  if (path === 'customDays') return `Enter a whole number of days from ${CUSTOM_DAYS.min} to ${CUSTOM_DAYS.max}.`;
+  return 'That value can\'t be saved.';
+}
+
+// The same merge the worker does, for showing a change before it is saved.
+export function mergeSettings(settings, patch) {
+  const base = settings || {};
+  const next = { ...base, ...patch };
+  for (const key of ['track', 'retention', 'alerts']) next[key] = { ...(base[key] || {}), ...(patch?.[key] || {}) };
+  return next;
+}
+
+// --- Setup wizard ---
+
+export function wizardDraft(settings = {}) {
+  const retention = settings.retention || {};
+  const choice = retentionChoice(retention);
+  return {
+    cadence: CADENCES.includes(settings.cadence) ? settings.cadence : 'adaptive',
+    fixedMinutes: FIXED_MINUTES.includes(settings.fixedMinutes) ? settings.fixedMinutes : 30,
+    track: { yourLists: true, friendLists: true, dms: true, stories: true, posts: true, ...(settings.track || {}) },
+    dmPollMinutes: DM_POLL_MINUTES.includes(settings.dmPollMinutes) ? settings.dmPollMinutes : 5,
+    dmScope: DM_SCOPES.includes(settings.dmScope) ? settings.dmScope : 'all',
+    dmChosen: Array.isArray(settings.dmChosen) ? [...settings.dmChosen] : [],
+    keep: KEEP_MODES.includes(settings.keep) ? settings.keep : 'thumbnail',
+    alerts: { notification: true, badge: true, sound: false, dailySummary: false, summaryHour: 20, ...(settings.alerts || {}) },
+    retentionChoice: choice,
+    customDays: choice === 'custom' && Number.isInteger(retention.feedDays) ? retention.feedDays : DEFAULT_CUSTOM_DAYS,
+    runWhenChromeClosed: settings.runWhenChromeClosed === true,
+    desktopMirror: settings.desktopMirror === true,
+  };
+}
+
+const OK = Object.freeze({ ok: true, message: '' });
+const fail = (message) => ({ ok: false, message });
+
+export function validateWizardStep(stepId, draft = {}, context = {}) {
+  switch (stepId) {
+    case 'people': {
+      const { peopleCount = 0, limit = 10, uncapped = false } = context;
+      if (!uncapped && peopleCount > limit) return fail(`Watch follows up to ${limit} people. Remove some, or lift the limit.`);
+      return OK;
+    }
+    case 'track': {
+      const track = draft.track || {};
+      if (!TRACK_KEYS.some((key) => track[key] === true)) return fail('Pick at least one thing to watch.');
+      if (track.dms && !DM_SCOPES.includes(draft.dmScope)) return fail('Pick which chats to watch.');
+      if (track.dms && draft.dmScope === 'chosen' && !(draft.dmChosen || []).length) return fail('Pick at least one chat, or choose another option.');
+      return OK;
+    }
+    case 'keep':
+      return KEEP_MODES.includes(draft.keep) ? OK : fail('Pick what to keep.');
+    case 'alerts': {
+      const alerts = draft.alerts || {};
+      if (alerts.dailySummary) {
+        const hour = toInt(alerts.summaryHour);
+        if (hour === null || hour < 0 || hour > 23) return fail('Pick an hour for the daily summary.');
+      }
+      return OK;
+    }
+    case 'retention':
+      if (!RETENTION_CHOICES.includes(draft.retentionChoice)) return fail('Pick how long to keep changes.');
+      if (!retentionFromChoice(draft.retentionChoice, draft.customDays)) return fail(settingError('customDays'));
+      return OK;
+    case 'cadence':
+      if (!CADENCES.includes(draft.cadence)) return fail('Pick how often to check.');
+      if (draft.cadence === 'fixed' && !FIXED_MINUTES.includes(toInt(draft.fixedMinutes))) return fail('Pick an interval.');
+      if (!DM_POLL_MINUTES.includes(toInt(draft.dmPollMinutes))) return fail('Pick how often to check DMs.');
+      return OK;
+    default:
+      return OK;
+  }
+}
+
+// The first step that does not pass, or { ok: true }.
+export function validateWizard(draft, context = {}) {
+  for (const [index, step] of WIZARD_STEPS.entries()) {
+    const result = validateWizardStep(step.id, draft, context);
+    if (!result.ok) return { ok: false, step: index, message: result.message };
+  }
+  return { ok: true, step: -1, message: '' };
+}
+
+// --- Log ---
+
+const ERROR_WORDS = Object.freeze({
+  'rate-limited': 'Instagram asked to slow down.',
+  'signed-out': 'Signed out of Instagram.',
+  challenge: 'Instagram wants you to confirm your account in the app.',
+  'account-changed': 'A different account is signed in.',
+  budget: 'Hourly request limit reached.',
+  'not-found': 'Account not found.',
+  'route-unavailable': 'Instagram no longer serves this read.',
+  'query-unknown': 'Waiting to learn Instagram\'s current request IDs.',
+  timeout: 'Instagram took too long to answer.',
+  network: 'Network error.',
+  aborted: 'Stopped.',
+  'blocked-request': 'Request blocked by Watch safety rules.',
+  'instagram-error': 'Instagram returned an error.',
+  'invalid-response': 'Instagram returned something unexpected.',
+});
+
+export function outcomeText(outcome) {
+  if (outcome === 'ok') return 'Done';
+  return ERROR_WORDS[outcome] || ERROR_WORDS['invalid-response'];
+}
+
+// `people` is snapshot.people (you first, with isOwner); `unavailable` is meta.unavailable.
+export function jobName(job, { people = [], unavailable = {} } = {}) {
+  const key = String(job || '');
+  const split = key.indexOf(':');
+  const type = split < 0 ? key : key.slice(0, split);
+  const id = split < 0 ? '' : key.slice(split + 1);
+  const person = (people || []).find((entry) => entry && entry.id === id);
+  const name = person && !person.isOwner && cleanUsername(person.username) ? `@${cleanUsername(person.username)}` : '';
+  switch (type) {
+    case 'lists':
+      if (person?.isOwner) return 'Your follows and followers';
+      return name ? `${name}'s follows and followers` : 'Follows and followers';
+    case 'dm-inbox': return 'DM inbox';
+    case 'dm-thread': return 'One DM chat';
+    case 'stories': return 'Stories';
+    case 'profile': return name ? `${name}'s post count` : 'Post count';
+    case 'classify': return 'Checking a removed account';
+    case 'recheck': {
+      const username = cleanUsername(unavailable?.[id]?.username);
+      return username ? `Rechecking @${username}` : 'Rechecking an unavailable account';
+    }
+    default: return 'Check';
+  }
+}
+
+export function summarizeLog(log, context = {}) {
+  return newestFirst((Array.isArray(log) ? log : []).filter((entry) => entry?.kind === 'job').map((entry) => ({
+    kind: 'job',
+    at: entry.at,
+    name: jobName(entry.job, context),
+    ok: entry.outcome === 'ok',
+    outcomeText: outcomeText(entry.outcome),
+    duration: formatDuration(entry.ms),
+  })));
+}
+
+export function requestRows(log) {
+  return newestFirst((Array.isArray(log) ? log : []).filter((entry) => entry?.kind === 'request').map((entry) => ({
+    kind: 'request',
+    at: entry.at,
+    name: `${entry.method || 'GET'} ${entry.route || ''}`.trim(),
+    ok: entry.outcome === 'ok',
+    detail: [
+      entry.label || '',
+      entry.status === null || entry.status === undefined ? 'no answer' : String(entry.status),
+      formatDuration(entry.ms),
+      formatBytes(entry.bytes),
+      outcomeText(entry.outcome),
+    ].filter(Boolean).join(' · '),
+  })));
+}
+
+export function droppedRows(events) {
+  return newestFirst((Array.isArray(events) ? events : []).filter(isDropped).map((event) => ({
+    kind: 'dropped',
+    at: Number.isFinite(event.droppedAt) ? event.droppedAt : event.at,
+    name: `Maybe dropped: ${String(event.text || '').replace(/^Maybe: /, '')}`,
+    ok: true,
+  })));
+}
+
+// One row per check by default; every request when `showRequests` is on.
+export function logRows(snapshot = {}, { showRequests = false } = {}) {
+  const context = { people: snapshot.people || [], unavailable: snapshot.meta?.unavailable || {} };
+  const rows = [...summarizeLog(snapshot.log, context), ...droppedRows(snapshot.events)];
+  if (showRequests) rows.push(...requestRows(snapshot.log));
+  return newestFirst(rows);
+}
+
+export function logExport(snapshot = {}, at = Date.now()) {
+  return {
+    format: 'insta-toolbox-watch-log',
+    version: 1,
+    exportedAt: at,
+    entries: Array.isArray(snapshot.log) ? snapshot.log : [],
+    droppedMaybes: droppedRows(snapshot.events).map(({ at: when, name }) => ({ at: when, text: name })),
+  };
+}
+
+// --- Files ---
+
+export function exportFileName(kind, at = Date.now()) {
+  return `insta-toolbox-watch-${kind}-${dayKey(at)}.json`;
+}
+
+export function parseJsonFile(text) {
+  try {
+    return JSON.parse(String(text));
+  } catch {
+    throw new Error(TEXT.notJson);
+  }
+}
+
+export function importSummary(result = {}) {
+  const count = (value) => (Number.isFinite(value) ? value : 0);
+  return `Imported ${plural(count(result.people), 'person', 'people')}, ${plural(count(result.lists), 'list')} and ${plural(count(result.events), 'change')}.`;
+}
+
+export function clearConfirmed(text) {
+  return String(text || '').trim().toLowerCase() === 'clear';
+}
+
+export const HOURS = Object.freeze(Array.from({ length: 24 }, (_, hour) => hour));

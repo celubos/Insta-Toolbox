@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Watch · Insta Toolbox</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="top">
+    <div class="top-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1>Watch</h1>
+      </div>
+      <div class="live" id="live" data-state="setting-up" aria-live="polite">
+        <p class="status-line"><span class="status-dot" aria-hidden="true"></span><span id="status-text">Loading.</span></p>
+        <p class="notice" id="notice"></p>
+      </div>
+      <button type="button" class="btn primary check-now" id="check-now">Check now</button>
+    </div>
+    <nav class="tabs-wrap" aria-label="Sections">
+      <div class="tabs" role="tablist" id="tabs" aria-label="Sections">
+        <button type="button" role="tab" class="tab" id="tab-setup" data-section="setup" aria-controls="panel-setup" aria-selected="false" tabindex="-1" hidden>Setup</button>
+        <button type="button" role="tab" class="tab" id="tab-feed" data-section="feed" aria-controls="panel-feed" aria-selected="false" tabindex="-1">Feed<span class="tab-count" id="unseen" hidden></span></button>
+        <button type="button" role="tab" class="tab" id="tab-people" data-section="people" aria-controls="panel-people" aria-selected="false" tabindex="-1">People</button>
+        <button type="button" role="tab" class="tab" id="tab-kept" data-section="kept" aria-controls="panel-kept" aria-selected="false" tabindex="-1">Kept</button>
+        <button type="button" role="tab" class="tab" id="tab-log" data-section="log" aria-controls="panel-log" aria-selected="false" tabindex="-1">Log</button>
+        <button type="button" role="tab" class="tab" id="tab-settings" data-section="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="panel" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
+      <div class="wizard">
+        <p class="step-count" id="wizard-count">Step 1 of 10</p>
+        <div class="progress" aria-hidden="true"><span class="progress-bar" id="wizard-progress"></span></div>
+        <h2 class="panel-title" id="wizard-title" tabindex="-1">Setup</h2>
+        <p class="lead" id="wizard-intro"></p>
+        <div class="wizard-body" id="wizard-body"></div>
+        <p class="error-text" id="wizard-error" hidden></p>
+        <div class="wizard-nav">
+          <button type="button" class="btn" id="wizard-back">Back</button>
+          <button type="button" class="btn primary" id="wizard-next">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-feed" role="tabpanel" aria-labelledby="tab-feed" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" tabindex="-1">Feed</h2>
+        <button type="button" class="btn" id="mark-seen">Mark all seen</button>
+      </div>
+      <div class="filters" id="feed-filters" role="group" aria-label="Show changes"></div>
+      <div class="feed" id="feed-list"></div>
+      <p class="note" id="feed-older" hidden></p>
+    </section>
+
+    <section class="panel" id="panel-people" role="tabpanel" aria-labelledby="tab-people" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" tabindex="-1">People</h2>
+      </div>
+      <ul class="cards" id="people-cards"></ul>
+      <section class="block" aria-labelledby="people-add-title">
+        <h3 id="people-add-title">Add someone</h3>
+        <div id="people-limit"></div>
+        <div id="people-picker"></div>
+      </section>
+      <section class="block" id="unavailable-block" aria-labelledby="unavailable-title" hidden>
+        <h3 id="unavailable-title">Unavailable accounts</h3>
+        <p class="muted">These accounts left a list and Instagram says they are not available. Watch rechecks them daily.</p>
+        <ul class="plain-list" id="unavailable-list"></ul>
+      </section>
+    </section>
+
+    <section class="panel" id="panel-kept" role="tabpanel" aria-labelledby="tab-kept" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" tabindex="-1">Kept</h2>
+      </div>
+      <p class="muted">Unsent messages, deleted stories and posts that were deleted or archived.</p>
+      <div class="field">
+        <label class="field-label" for="kept-search">Search kept items</label>
+        <input type="search" class="input" id="kept-search" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="note" id="kept-note"></p>
+      <ul class="events" id="kept-list"></ul>
+    </section>
+
+    <section class="panel" id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" tabindex="-1">Log</h2>
+        <button type="button" class="btn" id="log-export">Export log</button>
+      </div>
+      <div class="field field-check">
+        <label class="check-row" for="log-requests"><input type="checkbox" id="log-requests"><span class="check-label">Show every request</span></label>
+      </div>
+      <ul class="log-list" id="log-list"></ul>
+    </section>
+
+    <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="panel-head">
+        <h2 class="panel-title" tabindex="-1">Settings</h2>
+      </div>
+      <div class="settings" id="settings-body"></div>
+    </section>
+  </main>
+
+  <dialog class="dialog" id="uncap-dialog" aria-labelledby="uncap-title" aria-describedby="uncap-text">
+    <h2 id="uncap-title">Watch more people?</h2>
+    <p id="uncap-text"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="uncap-cancel">Keep the limit</button>
+      <button type="button" class="btn primary" id="uncap-confirm">Lift the limit</button>
+    </div>
+  </dialog>
+</body>
+</html>

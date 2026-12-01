@@ -190,6 +190,27 @@ function messageIdOf(node) {
   return '';
 }
 
+const MEDIA_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net)$/;
+// Image and video addresses inside a message (photos, videos, shared posts),
+// limited to Instagram's own media hosts.
+export function mediaUrlsOf(content, limit = 4) {
+  const found = [];
+  const visit = (value, key, depth) => {
+    if (found.length >= limit || depth > 8 || value == null) return;
+    if (typeof value === 'string') {
+      if (!/^(uri|url|src|image_url|video_url|preview_url|playable_url)$/i.test(key || '')) return;
+      try {
+        const url = new URL(value);
+        if (url.protocol === 'https:' && MEDIA_HOST.test(url.hostname) && !found.includes(url.href)) found.push(url.href);
+      } catch { /* not a URL */ }
+      return;
+    }
+    if (typeof value === 'object') for (const [childKey, child] of Object.entries(value)) visit(child, childKey, depth + 1);
+  };
+  visit(content, '', 0);
+  return found;
+}
+
 function parseMessage(node) {
   const id = messageIdOf(node);
   if (!id) return null;
@@ -202,6 +223,7 @@ function parseMessage(node) {
     contentType: typeof contentType === 'string' ? contentType.slice(0, 40) : '',
     text: textBody,
     tombstone: node.tombstone_reason == null ? null : String(node.tombstone_reason).slice(0, 40),
+    mediaUrls: mediaUrlsOf(node.content),
   };
 }
 

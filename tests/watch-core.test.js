@@ -551,3 +551,13 @@ test('a 4.7 download carries over the owner, friends, proven lists and history',
   assert.deepEqual(imported.events.map(describeEvent), ['@u1 followed you', '@friend_one unfollowed @u4', '@u5 followed @friend_one']);
   assert.throws(() => importFriendWatch47({ schemaVersion: 1 }), /not a Friend Watch 4.7 download/);
 });
+
+test('media addresses are taken only from Instagram media hosts and kept per mode', async () => {
+  const { mediaUrlsOf } = await import('../extension/watch/parsers.js');
+  assert.deepEqual(mediaUrlsOf({ image_versions2: { candidates: [{ url: 'https://scontent-x.cdninstagram.com/a.jpg' }, { url: 'https://evil.example/b.jpg' }] },
+    video: { playable_url: 'https://video.fbcdn.net/v.mp4' }, note: { url: 'http://scontent.cdninstagram.com/insecure.jpg' } }),
+  ['https://scontent-x.cdninstagram.com/a.jpg', 'https://video.fbcdn.net/v.mp4']);
+  const read = { fbid: '1', isGroup: false, users: [], messages: [{ id: 'm', senderFbid: '7', timestampMs: 5, contentType: 'IMAGE', text: null, tombstone: null, mediaUrls: ['https://x.cdninstagram.com/a.jpg'] }] };
+  assert.deepEqual(applyThreadRead(null, read, { at: 1, keep: 'thumbnail' }).state.messages.m.media, ['https://x.cdninstagram.com/a.jpg']);
+  assert.equal(applyThreadRead(null, read, { at: 1, keep: 'text' }).state.messages.m.media, undefined);
+});

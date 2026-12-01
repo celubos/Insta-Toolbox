@@ -50,9 +50,11 @@
     "verify:web-package": "node scripts/verify-web-package.mjs",
     "verify:dependencies": "node scripts/verify-dependencies.mjs",
     "verify:repo-hygiene": "node scripts/check-repository-hygiene.mjs",
-    "test": "node scripts/verify-dependencies.mjs && node scripts/check-repository-hygiene.mjs && node scripts/build-extension.mjs --check && node scripts/build-userscript.mjs --check && pnpm run build:web && pnpm run verify:web-package && node --test",
+    "test": "node scripts/verify-dependencies.mjs && node scripts/check-repository-hygiene.mjs && node scripts/build-extension.mjs --check && node scripts/build-userscript.mjs --check && node scripts/build-browser-extension.mjs --check && pnpm run build:web && pnpm run verify:web-package && node --test",
     "serve": "node scripts/serve.mjs",
-    "build:userscript": "node scripts/build-userscript.mjs"
+    "build:userscript": "node scripts/build-userscript.mjs",
+    "build:browser-extension": "node scripts/build-browser-extension.mjs",
+    "qa:browser-extension": "node scripts/build-userscript.mjs && node scripts/build-browser-extension.mjs && node scripts/browser-extension-acceptance.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

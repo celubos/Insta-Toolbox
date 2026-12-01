@@ -127,7 +127,8 @@ function senderOf(thread, fbid) {
 
 // `read` is one parsed thread (from the inbox or a thread answer).
 // `keep` decides what of each message is stored: 'record' (who and when),
-// 'text' (plus text) or 'media' (plus media references, added by the host).
+// 'text' (plus text), 'thumbnail' or 'media' (plus media addresses; the
+// host saves a small preview or the full file while it is still served).
 export function applyThreadRead(previous, read, { at, ownerFbid = '', keep = 'text' }) {
   const state = {
     messages: { ...(previous?.messages || {}) },
@@ -147,7 +148,7 @@ export function applyThreadRead(previous, read, { at, ownerFbid = '', keep = 'te
       events.push({ id: eventId(at, 'unsent'), at, type: 'dm', change: 'unsent', status: 'confirmed',
         thread: { fbid: read.fbid, isGroup: state.isGroup },
         account: cached.sender, fromYou: Boolean(ownerFbid && cached.senderFbid === ownerFbid),
-        message: { id, ts: cached.ts, contentType: cached.type, text: cached.text ?? null } });
+        message: { id, ts: cached.ts, contentType: cached.type, text: cached.text ?? null, hasMedia: Boolean(cached.media?.length) } });
     }
   }
   for (const message of read.messages) {
@@ -167,6 +168,7 @@ export function applyThreadRead(previous, read, { at, ownerFbid = '', keep = 'te
       sender: senderOf(state, message.senderFbid),
       type: message.contentType,
       ...(keep === 'record' ? {} : { text: message.text }),
+      ...((keep === 'thumbnail' || keep === 'media') && message.mediaUrls?.length ? { media: message.mediaUrls } : {}),
       seenAt: at,
     };
   }

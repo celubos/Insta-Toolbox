@@ -22,7 +22,9 @@ const moduleFiles = [
     'presence-native-actions', 'presence-session', 'presence-activity-log',
     'presence-history-journal', 'presence-session-panel',
     'presence-growth', 'presence-growth-draft', 'presence-growth-panel', 'insights',
-    'friend-watch', 'friend-watch-panel']
+    'watch-bridge', 'watch-panel',
+    ...['allowlist', 'change-engine', 'client', 'engine', 'errors', 'list-reader', 'parsers', 'scheduler', 'snapshot', 'store']
+      .map(name => `watch/${name}`)]
     .map(name => `extension/${name}.js`),
   'src/core/presence.js',
 ];
@@ -108,7 +110,7 @@ const inboxModules = bundleLocalModules(localSources, ['extension/inbox-userscri
   'extension/presence-native-inputs.js',
   'extension/presence-native-actions.js', 'extension/presence-session.js',
   'extension/presence-history-journal.js', 'extension/presence-session-panel.js',
-  'extension/presence-growth-panel.js', 'extension/insights.js', 'extension/friend-watch-panel.js']);
+  'extension/presence-growth-panel.js', 'extension/insights.js', 'extension/watch-panel.js', 'extension/watch-bridge.js']);
 const inboxExport = `globalThis.InstaToolboxInboxDiscovery = Object.freeze({ create: localModules['extension/inbox-userscript-discovery.js'].createUserscriptInboxDiscovery });
 globalThis.InstaToolboxInboxPanel = Object.freeze({ mount: localModules['extension/inbox-userscript-panel.js'].mountUserscriptInboxPanel });
 globalThis.InstaToolboxInboxCheckpoints = Object.freeze({ create: localModules['extension/inbox-checkpoint-store.js'].createInboxCheckpointStore });
@@ -120,8 +122,12 @@ globalThis.InstaToolboxPresenceSessionPanel = Object.freeze({ mount: localModule
 globalThis.InstaToolboxPresenceGrowth = Object.freeze({ ...localModules['extension/presence-growth.js'] });
 globalThis.InstaToolboxPresenceGrowthPanel = Object.freeze({ mount: localModules['extension/presence-growth-panel.js'].mountPresenceGrowthPanel });
 globalThis.InstaToolboxInsights = Object.freeze({ mount: localModules['extension/insights.js'].mountLoadedInsights });
-globalThis.InstaToolboxFriendWatch = Object.freeze({ create: localModules['extension/friend-watch.js'].createFriendWatch });
-globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['extension/friend-watch-panel.js'].mountFriendWatchPanel });`;
+globalThis.InstaToolboxWatchBridge = Object.freeze({
+  extension: localModules['extension/watch-bridge.js'].createExtensionWatchBridge,
+  lite: localModules['extension/watch-bridge.js'].createLiteWatchBridge,
+  describe: localModules['extension/watch/change-engine.js'].describeEvent,
+});
+globalThis.InstaToolboxWatchPanel = Object.freeze({ mount: localModules['extension/watch-panel.js'].mountWatchPanel });`;
 const engine = [...sources.slice(0, -1), inboxModules, inboxExport, sources.at(-1)].join('\n');
 if (!engine.includes('performReviewedProfileAction')
   || !engine.includes('performReviewedDmUnsend')
