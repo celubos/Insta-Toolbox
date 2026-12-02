@@ -2311,7 +2311,7 @@ async function acceptUserscriptToolbox(webContents, baseUrl) {
     };
   })()`, true);
   // Exactly the four tools, with no landing tab in front of them.
-  assert.deepEqual(initial.labels, ['Mutual Checker', 'Friend Watch', 'Presence', 'DM Unsend']);
+  assert.deepEqual(initial.labels, ['Mutual Checker', 'Watch', 'Presence', 'DM Unsend']);
   assert.deepEqual(initial.tabs, [
     { controls: 'insta-toolbox-panel-checker', selected: 'true', tabIndex: 0 },
     { controls: 'insta-toolbox-panel-watch', selected: 'false', tabIndex: -1 },

@@ -922,7 +922,7 @@
       </div>
       <nav class="tabs" role="tablist" aria-label="Insta Toolbox tools">
         <button id="insta-toolbox-tab-checker" class="tab" type="button" role="tab" data-view="checker" aria-controls="insta-toolbox-panel-checker" aria-selected="true" tabindex="0">Mutual Checker</button>
-        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Friend Watch<span class="tab-badge" data-role="friend-watch-badge" aria-hidden="true" hidden></span></button>
+        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Watch<span class="tab-badge" data-role="watch-badge" aria-hidden="true" hidden></span></button>
         <button id="insta-toolbox-tab-account" class="tab" type="button" role="tab" data-view="account" aria-controls="insta-toolbox-panel-account" aria-selected="false" tabindex="-1">Presence</button>
         <button id="insta-toolbox-tab-messages" class="tab" type="button" role="tab" data-view="messages" aria-controls="insta-toolbox-panel-messages" aria-selected="false" tabindex="-1">DM Unsend</button>
       </nav>
@@ -934,7 +934,7 @@
           <section class="card comparison-browser" data-role="comparison-browser" aria-labelledby="insta-toolbox-comparison-browser-title" hidden><h2 id="insta-toolbox-comparison-browser-title">Comparison list</h2><div class="comparison-controls"><div class="field"><label for="insta-toolbox-comparison-category">Show accounts</label><select id="insta-toolbox-comparison-category" data-role="comparison-category" aria-controls="insta-toolbox-comparison-list"><option value="not-following-me-back">Don't follow you back</option><option value="i-do-not-follow-back">You don't follow back</option><option value="mutuals">Mutuals</option></select></div><div class="field"><label for="insta-toolbox-filter">Find a username</label><input id="insta-toolbox-filter" type="search" inputmode="search" autocomplete="off" spellcheck="false" placeholder="Search usernames" data-role="result-filter" aria-controls="insta-toolbox-comparison-list"></div></div><p id="insta-toolbox-comparison-count" class="comparison-count" data-role="comparison-count" tabindex="-1"></p><ul id="insta-toolbox-comparison-list" class="list comparison-list" data-role="comparison-list" aria-describedby="insta-toolbox-comparison-count"></ul><button class="button quiet comparison-more" type="button" data-action="show-more-comparison" data-role="comparison-more" hidden>Show more</button></section>
           
           <details class="settings-inline"><summary>Capture lists and export</summary><p class="lead">If the account check fails, open Followers or Following and scan that list.</p><ol class="steps" data-role="checker-steps"><li class="step" data-step="following"><span class="step-num">1</span><div class="step-body"><strong>Scan Following</strong><span data-role="step-following">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-following">Scan Following</button></li><li class="step" data-step="followers"><span class="step-num">2</span><div class="step-body"><strong>Scan Followers</strong><span data-role="step-followers">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-followers">Scan Followers</button></li><li class="step" data-step="compare"><span class="step-num">3</span><div class="step-body"><strong>Compare</strong><span data-role="step-compare">Scan both lists first</span></div></li></ol><ul class="list" data-role="capture-list"></ul><div class="toolbar"><button class="button quiet" type="button" data-action="capture">Capture visible rows</button><button class="button quiet" type="button" data-action="download-list">Download raw list</button><button class="button quiet" type="button" data-action="download-comparison-json">Download JSON</button><button class="button quiet" type="button" data-action="clear-capture">Clear checker</button></div><div class="field"><label for="insta-toolbox-list-type">Raw list</label><select id="insta-toolbox-list-type" data-role="list-type"><option value="following">Following</option><option value="followers">Followers</option></select></div></details></section>
-        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="friend-watch"></div></section>
+        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="watch"></div></section>
         <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div><div class="card" data-role="presence-growth"></div></section>
         <section id="insta-toolbox-panel-messages" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-messages" data-panel="messages" hidden><p class="lead">Remove messages you sent in this conversation.</p><div class="toolbar"><button class="button danger big" type="button" data-action="run-unsend" data-role="unsend-primary">Unsend DMs</button></div>
           <div class="card" data-role="dm-summary" hidden><strong data-role="dm-summary-title"></strong><span data-role="dm-summary-detail"></span></div>
@@ -2169,16 +2169,19 @@
       };
     }
     if (preferences.view === 'watch') {
-      const watching = friendWatch?.snapshot?.();
-      if (!watching?.available) {
-        return { tone: 'warning', title: 'Verify your signed-in account',
-          detail: 'Open Home, then Friend Watch can read your lists.', view: 'watch' };
+      if (!friendWatch) {
+        return { tone: 'ready', title: 'Watch runs in the app', detail: 'Get the Insta Toolbox app for follow, unfollow and unsent-DM tracking around the clock.', view: 'watch' };
       }
-      return watching.running
-        ? { tone: 'ready', title: 'Friend Watch is checking', detail: 'Reading live lists from Instagram. You can keep browsing.', view: 'watch' }
-        : watching.state?.enabled
-          ? { tone: 'ready', title: 'Friend Watch is on', detail: 'Checks run while an Instagram tab is open.', view: 'watch' }
-          : { tone: 'ready', title: 'Friend Watch is off', detail: 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+      const watching = friendWatchPanel?.snapshot?.();
+      const state = watching?.meta?.status?.state;
+      if (!watching) return { tone: 'ready', title: 'Watch', detail: 'Loading Watch.', view: 'watch' };
+      if (state === 'needs-you') return { tone: 'warning', title: 'Watch needs you', detail: watching.statusText, view: 'watch' };
+      if (state === 'paused') return { tone: 'warning', title: 'Watch is paused', detail: watching.statusText, view: 'watch' };
+      if (!watching.meta.setupDone) {
+        return { tone: 'ready', title: 'Watch is not set up',
+          detail: friendWatch?.kind === 'extension' ? 'Finish setup in the dashboard.' : 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+      }
+      return { tone: 'ready', title: state === 'checking' ? 'Watch is checking' : 'Watch is on', detail: watching.statusText, view: 'watch' };
     }
     if (preferences.view === 'account') {
       return inspectPresenceAccount().accountVerified
@@ -2477,12 +2480,13 @@
     }
     if (manualScanController) { status('Stop the list scan before checking mutuals.'); return; }
     if (friendWatch?.busy()) {
-      // A check the user starts takes priority over a background Friend Watch read.
+      // A check the user starts takes priority over Watch reading in this tab;
+      // its checkpoint lets Watch resume afterwards.
       friendWatch.stop();
       for (let attempt = 0; attempt < 50 && friendWatch.busy(); attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      if (friendWatch.busy()) { status('Friend Watch is finishing a read. Try again in a moment.'); return; }
+      if (friendWatch.busy()) { status('Watch is finishing a read. Try again in a moment.'); return; }
     }
     if (inboxPanel?.busy()) { status('Stop inbox cleanup before checking mutuals.'); return; }
     if (presencePanel?.busy() || presenceGrowthPanel?.busy()) { status('Stop Presence before checking mutuals.'); return; }
@@ -4106,86 +4110,38 @@
       container: query('[data-role="loaded-insights"]'), document, window, onStatus: status,
     });
   }
-  if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
-    const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
-    const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
-    // Only one Instagram tab runs a check; the others redraw when it saves.
-    const friendWatchListeners = new Set();
-    const listenForFriendWatch = (accountKey) => {
-      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
-      friendWatchListeners.add(accountKey);
-      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
-        if (remote) friendWatchPanel?.render();
-      });
+  if (globalThis.InstaToolboxWatchBridge && globalThis.InstaToolboxWatchPanel) {
+    const host = globalThis.__instaToolboxHost;
+    // Watch watches around the clock, so it lives in the Insta Toolbox app.
+    // The optional extension (kept in the repository) shows its worker here;
+    // in Tampermonkey the Watch tab explains where Watch runs.
+    friendWatch = host?.kind !== 'extension' ? null
+      : globalThis.InstaToolboxWatchBridge.extension({ send: host.send });
+    // Friend Watch 4.6/4.7 saved one state per account under this prefix.
+    const readFriendWatch47 = async () => {
+      const manager = typeof GM === 'undefined' ? null : GM;
+      if (typeof manager?.listValues !== 'function' || typeof manager?.getValue !== 'function') return [];
+      const keys = (await manager.listValues()).filter(key => typeof key === 'string' && key.startsWith('instaToolboxFriendWatchV1:'));
+      return Promise.all(keys.slice(0, 20).map(key => manager.getValue(key, null)));
     };
-    friendWatch = globalThis.InstaToolboxFriendWatch.create({
-      account: () => {
-        const account = inspectPresenceAccount();
-        return { verified: account.usable === true && account.accountVerified === true,
-          accountKey: account.accountKey, username: account.accountId };
-      },
-      storage: {
-        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
-        write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
-      },
-      // Background reads never open native dialogs and never use the profile
-      // header, whose counters stay stale until Instagram is refreshed. Own
-      // lists are read by the signed-in account's own ID on any page.
-      readOwn: ({ username, signal, lists, onProgress }) => engine.fetchOwnRelationshipLists({ username, signal, lists, onProgress,
-        maxAccounts: 5_000, maxDurationMs: 10 * 60_000 }),
-      readById: ({ username, userId, signal, lists, onProgress }) => engine.fetchRelationshipListsById({ username, userId, signal,
-        lists, onProgress }),
-      // One tab runs Friend Watch at a time; the others skip that tick.
-      withLock: (name, task) => {
-        const locks = globalThis.navigator?.locks;
-        return typeof locks?.request === 'function'
-          ? locks.request(name, { ifAvailable: true }, lock => (lock ? task() : undefined))
-          : task();
-      },
-      notify: (title, body) => {
-        const api = notificationApi();
-        if (!api || api.permission !== 'granted') return false;
-        new api(title, { body, tag: 'insta-toolbox-friend-watch' });
-        return true;
-      },
-      // Live Like Me can run for hours through the page itself; list reads do
-      // not touch it, so Friend Watch keeps checking alongside it. It still
-      // waits for other list reads, follow runs and message cleanup.
-      busy: () => {
-        const dm = dmRunner?.snapshot();
-        return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-          || presenceGrowthPanel?.busy() || inboxPanel?.busy()
-          || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
-          || state.run?.status === 'running');
-      },
-    });
-    friendWatchPanel = globalThis.InstaToolboxFriendWatchPanel.mount({
-      container: query('[data-role="friend-watch"]'), document, watch: friendWatch, onStatus: status,
+    friendWatchPanel = !friendWatch
+      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document, onStatus: status,
+        history47: { read: readFriendWatch47, save: downloadJson } })
+      : globalThis.InstaToolboxWatchPanel.mount({
+      container: query('[data-role="watch"]'), document, bridge: friendWatch, onStatus: status,
       onUnseen: (count) => {
         const label = count > 99 ? '99+' : String(count);
-        for (const badge of [query('[data-role="friend-watch-badge"]'), query('[data-role="launcher-badge"]')]) {
+        for (const badge of [query('[data-role="watch-badge"]'), query('[data-role="launcher-badge"]')]) {
           if (!badge) continue;
           badge.textContent = count > 0 ? label : '';
           badge.hidden = count <= 0;
         }
-        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Friend Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Friend Watch');
+        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Watch');
       },
-      onDownload: (snapshot) => {
-        const watchState = snapshot?.state;
-        if (!watchState) throw new Error('Open Instagram while signed in to download Friend Watch changes.');
-        downloadJson(`insta-toolbox-friend-watch-${new Date().toISOString().slice(0, 10)}.json`, {
-          schema: 'insta-toolbox-friend-watch', schemaVersion: 1, exportedAt: new Date().toISOString(),
-          owner: watchState.owner, watch: watchState.watch, events: watchState.events,
-          note: 'Unfollows are reported only after two consecutive complete reads; deactivated, restricted or blocked accounts can look the same.',
-        });
-      },
-      notificationPermission: () => notificationApi()?.permission || 'unsupported',
-      requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
-    friendWatch.start();
-    // Keep the status strip in step with Friend Watch while its tab is open.
-    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
-    // Changes count as seen only while the Friend Watch tab is on screen.
+    // Keep the status strip in step with Watch while its tab is open.
+    friendWatch?.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    // Changes count as seen only while the Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');
     const syncWatchVisibility = () => {

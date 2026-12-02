@@ -79,7 +79,7 @@ export function mountPresenceSessionPanel({
     .presence-session .presence-live-options{display:grid;grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;border:1px solid var(--insta-toolbox-line);border-radius:10px;background:var(--insta-toolbox-bg-sunken)}
     .presence-session .presence-controls{display:flex;flex-wrap:wrap;gap:8px}
     .presence-session .presence-controls .button{flex:1 1 132px;white-space:normal}
-    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border-left:3px solid var(--insta-toolbox-accent);background:var(--insta-toolbox-bg-sunken);border-radius:0 8px 8px 0}
+    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border:1px solid color-mix(in srgb,var(--insta-toolbox-accent) 35%,var(--insta-toolbox-line));background:var(--insta-toolbox-bg-sunken);border-radius:8px}
     .presence-session .presence-status strong,.presence-session .presence-status span{overflow-wrap:anywhere}
     .presence-session .presence-status span{font-size:12px;line-height:1.5;color:var(--insta-toolbox-muted,var(--insta-toolbox-text))}
     .presence-session .presence-results{list-style:none;display:grid;gap:8px;margin:0;padding:0}

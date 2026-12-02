@@ -83,11 +83,16 @@ test('without a provable signed-in account the own read stops before any request
   assert.equal(requests, 0);
 });
 
-test('the userscript wires Friend Watch to the live own-list reader, not the header-based comparison', () => {
-  const mount = shell.slice(shell.indexOf('globalThis.InstaToolboxFriendWatch.create('), shell.indexOf('globalThis.InstaToolboxFriendWatchPanel.mount('));
-  assert.match(mount, /readOwn: \(\{[^}]*\}\) => engine\.fetchOwnRelationshipLists\(/);
-  assert.doesNotMatch(mount, /fetchFollowerComparison/);
-  assert.match(shell, /data-view="watch"[^>]*>Friend Watch</, 'Friend Watch has its own top tab');
+// 5.0 replaced Friend Watch with Watch; the same guarantees hold: it reads
+// live lists by account ID (never the stale profile header) and has its own
+// top tab.
+test('the userscript wires Watch to live reads by ID, not the header-based comparison', async () => {
+  const mount = shell.slice(shell.indexOf('globalThis.InstaToolboxWatchBridge.extension('), shell.indexOf('globalThis.InstaToolboxWatchPanel.mount('));
+  assert.ok(mount.length > 100, 'the Watch bridge is wired before the panel mounts');
+  assert.doesNotMatch(mount, /fetchFollowerComparison|profileHeader|verifiedProfileHeader/);
+  const reader = await readFile(new URL('../extension/watch/list-reader.js', import.meta.url), 'utf8');
+  assert.match(reader, /client\.get\(`\/api\/v1\/friendships\/\$\{userId\}\/\$\{list\}\/`/);
+  assert.match(shell, /data-view="watch"[^>]*>Watch</, 'Watch has its own top tab');
   assert.doesNotMatch(shell, /friend-watch-section/, 'no longer a dropdown under Mutual Checker');
 });
 

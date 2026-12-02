@@ -1,12 +1,12 @@
 # GitHub repository settings
 
-Current version: **4.7.0**. Held extension, desktop and web packages: **4.3.1**.
+Current version: **5.0.0**. Active channels: the userscript and the desktop app. Held web package and Chrome extension: **4.3.1**.
 
 Keep the stable userscript URL on the published release channel. Link the pinned development build and its validation separately; do not label an unreleased candidate as the latest stable release.
 
 ## Description
 
-> Drop a local toolbox into Instagram with Tampermonkey—check mutuals, review follows, and clean up sent DMs. Extension, desktop and web packages are on hold after 4.3.1.
+> Drop a local toolbox into Instagram with Tampermonkey—check mutuals, review follows, and clean up sent DMs—and run Watch around the clock in the Insta Toolbox app. Web and extension packages are on hold after 4.3.1.
 
 ## Homepage
 
@@ -27,7 +27,7 @@ Keep the stable userscript URL on the published release channel. Link the pinned
 
 ## Version information
 
-[4.7.0 changes, checksum and validation](DEVELOPMENT_RELEASE.md).
+[5.0.0 changes, checksums and validation](DEVELOPMENT_RELEASE.md).
 
 ## Stable userscript
 
@@ -36,3 +36,10 @@ Keep the stable userscript URL on the published release channel. Link the pinned
 The public repository should use **Insta-Toolbox** as its name and `main` as its
 default branch. Do not publish raw-branch userscript URLs or old-name release
 aliases.
+
+## Desktop app
+
+`https://github.com/slaveofsolace/Insta-Toolbox/releases/latest`
+
+The app updates itself from the latest release through `latest.yml` and
+`latest-mac.yml`. Keep both with every release that ships the app.

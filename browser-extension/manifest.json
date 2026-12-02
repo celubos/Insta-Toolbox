@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "Insta Toolbox",
+  "version": "0.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoZhftS3f8pH0TgVQm9z1yhiP2r3oom2BYRrFW67fzYRzt+0PpFlqimn8bMeAqEC9Fk5U1PVuFHe3yz5xIVbjBplNpe8dKMTPF8jl6Npbgy9t9278zSE9ihvZkuo+4wqfBLcNf9WMj5oL15CqLDWl2Phft2tPVGOkwCm3V8VHYcwx0erB0boOk3bBx60/X4pZMNRV7sYDyMAzRJPh72DTSos6tAmtgzJ5pT/h1N+Iy3mUkkqJynhwymIuQt/OXRL1kN1XEU63MHqtSUQ65VM7W1vkIgvzwhCimpDi1mTvA+qy8Zf2fuoJiHYFD/7gOuZuqs7Wu6K/2n+sCAzr6HDPEwIDAQAB",
+  "description": "Watch, Mutual Checker, Presence and DM Unsend for Instagram. Watch checks in the background with no Instagram tab open.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "alarms",
+    "declarativeNetRequestWithHostAccess",
+    "notifications",
+    "offscreen",
+    "storage",
+    "unlimitedStorage"
+  ],
+  "optional_permissions": [
+    "background",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://www.instagram.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*.cdninstagram.com/*",
+    "https://*.fbcdn.net/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_title": "Insta Toolbox Watch",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": ["query-learner.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": ["page-relay.js", "gm-shim.js", "toolbox.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

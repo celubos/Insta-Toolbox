@@ -5,7 +5,11 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { verifyExtensionReleaseArchive, verifyWebReleaseArchive } from './generate-release-checksums.mjs';
+import {
+  DESKTOP_UPDATE_EXTRAS, DESKTOP_UPDATE_FILES, shipsDesktopUpdates, verifyDesktopUpdateMetadata, verifyExtensionReleaseArchive, verifyWebReleaseArchive,
+} from './generate-release-checksums.mjs';
+
+const COUNT_WORDS = Object.freeze({ 6: 'six', 8: 'eight' });
 
 const defaultRepositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const legacyVersion = '4.3.1';
@@ -31,6 +35,7 @@ function expectedArtifactNames(version) {
     `Insta-Toolbox-Setup-${version}.exe`,
     `insta-toolbox-web-${version}.zip`,
     'insta-toolbox.user.js',
+    ...(shipsDesktopUpdates(version) ? Object.keys(DESKTOP_UPDATE_FILES) : []),
   ];
 }
 
@@ -100,7 +105,7 @@ export async function prepareReleasePromotion({
   const expectedNames = expectedArtifactNames(version);
   const files = await incomingFiles(incoming);
   if (files.size !== expectedNames.length + 1 || !files.has('SHA256SUMS.txt')) {
-    throw new Error('Incoming artifacts must contain the six tested files and SHA256SUMS.txt.');
+    throw new Error(`Incoming artifacts must contain the ${COUNT_WORDS[expectedNames.length] || expectedNames.length} tested files and SHA256SUMS.txt.`);
   }
   for (const name of expectedNames) {
     if (!files.has(name)) throw new Error(`Required release artifact is missing: ${name}`);
@@ -127,6 +132,15 @@ export async function prepareReleasePromotion({
   if (versions.length !== 1 || versions[0][1] !== version) throw new Error('Userscript version does not match package.json.');
   verifyExtensionReleaseArchive(await readFile(files.get(`Insta-Toolbox-Extension-${version}.zip`)), version);
   verifyWebReleaseArchive(await readFile(files.get(`insta-toolbox-web-${version}.zip`)), version);
+  if (shipsDesktopUpdates(version)) {
+    for (const [name, packageFor] of Object.entries(DESKTOP_UPDATE_FILES)) {
+      const others = {};
+      for (const extra of DESKTOP_UPDATE_EXTRAS[name](version)) {
+        if (files.has(extra)) others[extra] = await readFile(files.get(extra));
+      }
+      verifyDesktopUpdateMetadata(name, await readFile(files.get(name), 'utf8'), version, await readFile(files.get(packageFor(version))), others);
+    }
+  }
 
   let notesFile;
   if (mode === 'userscript') {
@@ -144,7 +158,13 @@ export async function prepareReleasePromotion({
     if (error?.code !== 'ENOENT') throw error;
     await mkdir(output);
   }
-  const promotedNames = mode === 'legacy' ? expectedNames : ['insta-toolbox.user.js'];
+  // After 4.3.1 only the active update channels are published: the
+  // userscript, and from 5.0.0 the desktop app with its update metadata.
+  const promotedNames = mode === 'legacy' ? expectedNames
+    : ['insta-toolbox.user.js', ...(shipsDesktopUpdates(version) ? [
+      `Insta-Toolbox-Setup-${version}.exe`, 'latest.yml',
+      `Insta-Toolbox-${version}-universal.dmg`, `Insta-Toolbox-${version}-universal.zip`, 'latest-mac.yml',
+    ] : [])];
   for (const name of promotedNames) await copyFile(files.get(name), path.join(output, name), constants.COPYFILE_EXCL);
   const contents = `${promotedNames.map(name => `${checksums.get(name)}  ${name}`).join('\n')}\n`;
   await writeFile(path.join(output, 'SHA256SUMS.txt'), contents, { flag: 'wx' });
@@ -156,5 +176,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, `version=${result.version}\nmode=${result.mode}\nartifact_count=${result.artifactCount}\nnotes_file=${result.notesFile || ''}\n`);
   }
-  console.log(`Verified six CI artifacts; prepared ${result.artifactCount} ${result.mode} release files.`);
+  console.log(`Verified the tested CI artifacts; prepared ${result.artifactCount} ${result.mode} release files.`);
 }

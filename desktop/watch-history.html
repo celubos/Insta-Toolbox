@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Watch history</title>
+  <link rel="stylesheet" href="watch-history.css">
+  <script src="watch-history.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#feed">Skip to changes</a>
+  <header class="top">
+    <div class="heading">
+      <h1>Watch history</h1>
+      <p class="lines">
+        <span id="status-app" class="line" hidden></span>
+        <span id="status-chrome" class="line"></span>
+      </p>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="check-now" class="button" hidden>Check now</button>
+      <button type="button" id="pause" class="button" hidden aria-pressed="false">Pause</button>
+      <button type="button" id="open-instagram" class="button">Instagram</button>
+    </div>
+  </header>
+
+  <p id="notice" class="notice" role="status" aria-live="polite"></p>
+
+  <div class="layout">
+    <main class="feed-column" aria-labelledby="feed-title">
+      <h2 id="feed-title" class="visually-hidden">Changes</h2>
+      <form class="toolbar" id="filters" role="search">
+        <div class="field grow">
+          <label for="search">Search</label>
+          <input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="@username, unfollowed, unsent" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="source">Source</label>
+          <select id="source">
+            <option value="all">Everything</option>
+            <option value="chrome">Chrome extension</option>
+            <option value="app">This app</option>
+          </select>
+        </div>
+      </form>
+      <p id="count" class="count"></p>
+      <div id="feed" class="feed" tabindex="-1"></div>
+      <div id="empty" class="empty" hidden>
+        <h3>No changes yet</h3>
+        <p>Changes from the Insta Toolbox Chrome extension appear here once its desktop mirror is on. Changes Watch finds in this app appear here too.</p>
+      </div>
+    </main>
+
+    <aside class="side" aria-label="Watch settings">
+      <section class="panel" aria-labelledby="app-title">
+        <h2 id="app-title">Watch in this app</h2>
+        <p class="hint">Runs Watch here, through the Instagram tab you sign in to. It checks every minute while Insta Toolbox runs and keeps working from the tray when you close the windows.</p>
+        <label class="check"><input type="checkbox" id="watch-enabled"> Run Watch in this app</label>
+        <label class="check"><input type="checkbox" id="open-at-login"> Open Insta Toolbox when I sign in to this computer</label>
+
+        <div id="app-details" hidden>
+          <div id="setup" class="callout" hidden>
+            <p>Sign in to Instagram in the Instagram tab, then start watching. Your own followers and following are read first.</p>
+            <button type="button" id="complete-setup" class="button primary">Start watching</button>
+          </div>
+
+          <h3>People</h3>
+          <ul id="people" class="people"></ul>
+          <form id="add-person" class="add-person">
+            <label for="add-username">Add someone you follow or who follows you</label>
+            <div class="row">
+              <input id="add-username" list="directory" autocomplete="off" spellcheck="false" placeholder="@username" maxlength="31">
+              <button type="submit" class="button">Add</button>
+            </div>
+            <datalist id="directory"></datalist>
+          </form>
+
+          <h3>Alerts and reads</h3>
+          <fieldset class="settings" id="settings">
+            <legend class="visually-hidden">Watch settings</legend>
+            <label class="check"><input type="checkbox" data-setting="alerts.notification"> Notifications</label>
+            <label class="check"><input type="checkbox" data-setting="alerts.sound"> Notification sound</label>
+            <label class="check"><input type="checkbox" data-setting="track.yourLists"> Your followers and following</label>
+            <label class="check"><input type="checkbox" data-setting="track.friendLists"> Friends' followers and following</label>
+            <label class="check"><input type="checkbox" data-setting="track.dms"> Unsent DMs</label>
+            <label class="check"><input type="checkbox" data-setting="track.stories"> Deleted stories</label>
+            <label class="check"><input type="checkbox" data-setting="track.posts"> Fewer posts</label>
+            <div class="field">
+              <label for="dm-scope">Unsent DMs from</label>
+              <select id="dm-scope" data-setting="dmScope">
+                <option value="all">All chats</option>
+                <option value="one-to-one">One-to-one chats</option>
+              </select>
+            </div>
+          </fieldset>
+          <p id="queries" class="hint"></p>
+          <button type="button" id="mark-seen" class="button quiet">Mark all as seen</button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="mirror-title">
+        <h2 id="mirror-title">Chrome extension mirror</h2>
+        <p class="hint">Lets the Insta Toolbox Chrome extension keep a copy of its Watch changes here. In Chrome, open chrome://extensions, turn on Developer mode, and copy the extension's ID. Then turn on "Desktop mirror" in the extension's Watch settings.</p>
+        <form id="mirror-form" class="add-person">
+          <label for="extension-id">Extension ID</label>
+          <div class="row">
+            <input id="extension-id" autocomplete="off" spellcheck="false" maxlength="32" pattern="[a-p]{32}" placeholder="32 letters, a to p" aria-describedby="mirror-state">
+            <button type="submit" class="button">Connect</button>
+          </div>
+        </form>
+        <p id="mirror-state" class="hint"></p>
+        <button type="button" id="mirror-disconnect" class="button quiet" hidden>Disconnect Chrome</button>
+      </section>
+    </aside>
+  </div>
+</body>
+</html>

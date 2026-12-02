@@ -1,5 +1,7 @@
 # Friend Watch
 
+*Friend Watch is the 4.6 and 4.7 feature. In 5.0 it is replaced by [Watch](WATCH.md), in the Insta Toolbox app.*
+
 Friend Watch tells you when relationships change around you on Instagram:
 
 - **To you:** someone followed you, or no longer follows you. A follow says

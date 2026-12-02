@@ -1,6 +1,6 @@
 {
   "name": "insta-toolbox",
-  "version": "4.7.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -50,9 +50,11 @@
     "verify:web-package": "node scripts/verify-web-package.mjs",
     "verify:dependencies": "node scripts/verify-dependencies.mjs",
     "verify:repo-hygiene": "node scripts/check-repository-hygiene.mjs",
-    "test": "node scripts/verify-dependencies.mjs && node scripts/check-repository-hygiene.mjs && node scripts/build-extension.mjs --check && node scripts/build-userscript.mjs --check && pnpm run build:web && pnpm run verify:web-package && node --test",
+    "test": "node scripts/verify-dependencies.mjs && node scripts/check-repository-hygiene.mjs && node scripts/build-extension.mjs --check && node scripts/build-userscript.mjs --check && node scripts/build-browser-extension.mjs --check && pnpm run build:web && pnpm run verify:web-package && node --test",
     "serve": "node scripts/serve.mjs",
-    "build:userscript": "node scripts/build-userscript.mjs"
+    "build:userscript": "node scripts/build-userscript.mjs",
+    "build:browser-extension": "node scripts/build-browser-extension.mjs",
+    "qa:browser-extension": "node scripts/build-userscript.mjs && node scripts/build-browser-extension.mjs && node scripts/browser-extension-acceptance.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -63,8 +65,21 @@
     "appId": "com.slaveofsolace.instatoolbox",
     "productName": "Insta Toolbox",
     "asar": true,
+    "asarUnpack": [
+      "desktop/native-host.mjs",
+      "desktop/native-messaging.mjs",
+      "desktop/watch-mirror.mjs",
+      "desktop/json-kv.mjs",
+      "desktop/watch-paths.mjs"
+    ],
     "files": [
       "desktop/**/*",
+      "extension/watch/**/*",
+    "extension/live/**/*",
+      "browser-extension/dashboard.html",
+      "browser-extension/dashboard.css",
+      "browser-extension/dashboard.js",
+      "browser-extension/dashboard-model.js",
       "assets/**/*",
       "src/app-loader.js",
       "src/app.parts/**/*",
@@ -79,6 +94,14 @@
       "package.json",
       "LICENSE",
       "THIRD_PARTY_NOTICES.md"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "slaveofsolace",
+        "repo": "Insta-Toolbox",
+        "releaseType": "release"
+      }
     ],
     "directories": {
       "output": "dist/desktop"
@@ -121,9 +144,11 @@
     },
     "nsis": {
       "differentialPackage": false,
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
       "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false
     }
   },
@@ -132,5 +157,8 @@
     "electron": "44.9.1",
     "electron-builder": "26.15.3",
     "fake-indexeddb": "6.2.5"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

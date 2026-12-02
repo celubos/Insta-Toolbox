@@ -251,11 +251,11 @@ function createWindow() {
   return window;
 }
 
-async function loadProductionWindow(window) {
+async function loadProductionWindow(window, url = APP_URL) {
   return loadWithRecovery({
     attempts: MAX_DESKTOP_LOAD_ATTEMPTS,
     timeoutMs: DESKTOP_LOAD_TIMEOUT_MS,
-    load: () => window.loadURL(APP_URL),
+    load: () => window.loadURL(url),
     stop: () => {
       if (!window.isDestroyed()) window.webContents.stop();
     },
@@ -285,13 +285,57 @@ async function loadProductionWindow(window) {
   });
 }
 
+// The classic workspace window. In production the app opens on Watch (its
+// own window, from watch-desktop.mjs); the classic workspace opens from the
+// tray and the Watch menu, and is the fallback when Watch cannot start.
+let mainWindow = null;
+let watchDesktop = null;
+
 function openProductionWindow() {
   const window = createWindow();
+  mainWindow = window;
+  window.once('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
   void loadProductionWindow(window).catch((error) => {
     console.error(`Insta Toolbox desktop recovery failed: ${error.message}`);
     if (!window.isDestroyed() && !window.isVisible()) window.show();
   });
   return window;
+}
+
+function showProductionWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return openProductionWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  return mainWindow;
+}
+
+// Watch, its Instagram tab, the tray and updates live in their own
+// modules with their own window rules; a failure there never blocks the app.
+async function installWatchDesktopSafely() {
+  try {
+    const electron = await import('electron');
+    const { installWatchDesktop } = await import('./watch-desktop.mjs');
+    watchDesktop = await installWatchDesktop({
+      electron,
+      userDataRoot,
+      appRoot: app.getAppPath(),
+      iconPath: path.join(app.getAppPath(), 'assets', 'icon-512.png'),
+      openMainWindow: showProductionWindow,
+      loadWindow: (window, url) => loadProductionWindow(window, url),
+    });
+  } catch (error) {
+    console.error(`Insta Toolbox Watch could not be set up: ${error.message}`);
+  }
+}
+
+// The app's home: the Watch window, or the classic workspace when Watch
+// could not start.
+function showHomeWindow() {
+  if (watchDesktop?.ready) return watchDesktop.openWatchWindow();
+  return showProductionWindow();
 }
 
 async function runDesktopSmokeTest(window) {
@@ -391,10 +435,8 @@ async function runDesktopSmokeTest(window) {
 
 if (hasSingleInstanceLock) {
   app.on('second-instance', () => {
-    const window = BrowserWindow.getAllWindows()[0];
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+    if (DESKTOP_SMOKE_TEST || !app.isReady()) return;
+    showHomeWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -412,9 +454,11 @@ if (hasSingleInstanceLock) {
       await runDesktopSmokeTest(window);
       return;
     }
-    openProductionWindow();
+    await installWatchDesktopSafely();
+    // Started at sign-in after setup: stay in the tray.
+    if (!watchDesktop?.startHidden) showHomeWindow();
     app.on('activate', () => {
-      if (!BrowserWindow.getAllWindows().length) openProductionWindow();
+      showHomeWindow();
     });
   }).catch((error) => {
     if (!DESKTOP_SMOKE_TEST) throw error;
@@ -424,5 +468,7 @@ if (hasSingleInstanceLock) {
 }
 
 app.on('window-all-closed', () => {
+  // With desktop Watch on, the app keeps running in the tray.
+  if (watchDesktop?.keepsAppRunning()) return;
   if (!DESKTOP_SMOKE_TEST && process.platform !== 'darwin') app.quit();
 });

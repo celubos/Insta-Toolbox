@@ -13,6 +13,7 @@ import path from 'node:path';
 
 import {
   generateReleaseChecksums,
+  verifyDesktopUpdateMetadata,
   verifyExtensionReleaseArchive,
   verifyWebReleaseArchive,
 } from '../scripts/generate-release-checksums.mjs';
@@ -23,7 +24,7 @@ import { webRuntimeFiles } from '../scripts/web-package-files.mjs';
 const packageMetadata = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const version = packageMetadata.version;
 
-test('package and download docs preserve the held 4.3.1 release artifacts', async () => {
+test('package and download docs keep the 4.3.1 downloads, the app release and the install steps', async () => {
   assert.equal(packageMetadata.scripts['release:checksums'], 'node scripts/generate-release-checksums.mjs');
   const documents = await Promise.all([
     readFile(new URL('../README.md', import.meta.url), 'utf8'),
@@ -35,6 +36,11 @@ test('package and download docs preserve the held 4.3.1 release artifacts', asyn
     assert.match(document, new RegExp(`Insta-Toolbox-${escapedVersion}-universal\\.dmg`));
     assert.match(document, new RegExp(`insta-toolbox-web-${escapedVersion}\\.zip`));
     assert.match(document, new RegExp(`Insta-Toolbox-Extension-${escapedVersion}\\.zip`));
+    // From 5.0.0 the desktop app is an active channel: its files come from
+    // the latest release, with checksums from that release.
+    assert.match(document, /\]\(https:\/\/github\.com\/slaveofsolace\/Insta-Toolbox\/releases\/latest\)/);
+    assert.match(document, /The userscript and the desktop app are the active update channels/);
+    assert.match(document, new RegExp(`Insta-Toolbox-Setup-${version.replaceAll('.', '\\.')}\\.exe`));
     assert.match(document, /chrome:\/\/extensions\/\?id=dhdgffkkebhmkfjojejmpbldmpobfkfo/);
     assert.match(document, /Turn on \*\*Allow User Scripts\*\*/);
     assert.match(document, /Install\*\* button on the left below the script details/);
@@ -145,13 +151,81 @@ test('writes deterministic sorted SHA256SUMS entries without private paths', asy
   }
 });
 
-test('rejects updater blockmaps because the desktop app has no updater', async (t) => {
+test('rejects updater blockmaps; app updates download the whole tested package', async (t) => {
   const root = await fixtureRoot(t);
   await writeFile(path.join(root, 'dist', 'desktop', `Insta-Toolbox-Setup-${version}.exe.blockmap`), 'unused');
   await assert.rejects(
     generateReleaseChecksums({ repositoryRoot: root }),
     /must not include updater blockmaps/,
   );
+});
+
+// From 5.0.0 the app's update metadata ships beside its package and is
+// checked against that package's version and SHA-512.
+function updateMetadata(name, packageBytes, overrides = {}) {
+  const file = name === 'latest.yml' ? `Insta-Toolbox-Setup-${version}.exe` : `Insta-Toolbox-${version}-universal.zip`;
+  const sha512 = overrides.sha512 ?? createHash('sha512').update(packageBytes).digest('base64');
+  return `version: ${version}\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${packageBytes.length}\npath: ${file}\nsha512: ${sha512}\n`;
+}
+
+test('lists the app\'s update metadata beside its packages for the current version', async (t) => {
+  assert.ok(Number(version.split('.')[0]) >= 5, 'the desktop app ships update metadata from 5.0.0');
+  const root = await fixtureRoot(t);
+  const desktop = path.join(root, 'dist', 'desktop');
+  const windows = Buffer.from('windows-installer');
+  const macZip = Buffer.from('mac-zip');
+  await writeFile(path.join(desktop, `Insta-Toolbox-Setup-${version}.exe`), windows);
+  await writeFile(path.join(desktop, `Insta-Toolbox-${version}-universal.dmg`), 'mac-dmg');
+  await writeFile(path.join(desktop, `Insta-Toolbox-${version}-universal.zip`), macZip);
+  await writeFile(path.join(desktop, 'latest.yml'), updateMetadata('latest.yml', windows));
+  await writeFile(path.join(desktop, 'latest-mac.yml'), updateMetadata('latest-mac.yml', macZip));
+
+  const result = await generateReleaseChecksums({ repositoryRoot: root });
+  const names = result.artifacts.map(({ name }) => name);
+  for (const name of ['latest.yml', 'latest-mac.yml', `Insta-Toolbox-Setup-${version}.exe`]) {
+    assert.ok(names.includes(name), name);
+  }
+
+  await writeFile(path.join(desktop, 'latest.yml'), updateMetadata('latest.yml', windows, { sha512: 'AAAA' }));
+  await assert.rejects(generateReleaseChecksums({ repositoryRoot: root }), /does not match the SHA-512/);
+});
+
+test('latest-mac.yml may list the release DMG beside the ZIP it installs, each with its own SHA-512', () => {
+  // The first 5.0.0 CI build: electron-builder lists both packages, and the
+  // check refused anything but the ZIP.
+  const zip = Buffer.from('mac-zip');
+  const dmg = Buffer.from('mac-dmg');
+  const sha = (bytes) => createHash('sha512').update(bytes).digest('base64');
+  const zipName = `Insta-Toolbox-${version}-universal.zip`;
+  const dmgName = `Insta-Toolbox-${version}-universal.dmg`;
+  const mac = ({ dmgSha = sha(dmg), extra = '' } = {}) => [
+    `version: ${version}`,
+    'files:',
+    `  - url: ${zipName}`,
+    `    sha512: ${sha(zip)}`,
+    `    size: ${zip.length}`,
+    '    blockMapSize: 1234',
+    `  - url: ${dmgName}`,
+    `    sha512: ${dmgSha}`,
+    `    size: ${dmg.length}`,
+    extra,
+    `path: ${zipName}`,
+    `sha512: ${sha(zip)}`,
+    "releaseDate: '2026-12-01T22:20:00.000Z'",
+    '',
+  ].filter((line) => line !== null).join('\n');
+  assert.equal(verifyDesktopUpdateMetadata('latest-mac.yml', mac(), version, zip, { [dmgName]: dmg }), zipName);
+  assert.throws(() => verifyDesktopUpdateMetadata('latest-mac.yml', mac({ dmgSha: 'AAAA' }), version, zip, { [dmgName]: dmg }),
+    /does not match the SHA-512 of Insta-Toolbox-.*\.dmg/);
+  assert.throws(() => verifyDesktopUpdateMetadata('latest-mac.yml', mac(), version, zip), /which this release does not publish/);
+  assert.throws(() => verifyDesktopUpdateMetadata('latest-mac.yml', mac({ extra: '  - url: other.zip\n    sha512: x' }), version, zip, { [dmgName]: dmg }),
+    /must point at .* only/);
+  const windows = Buffer.from('windows-installer');
+  const exe = `Insta-Toolbox-Setup-${version}.exe`;
+  const win = `version: ${version}\nfiles:\n  - url: ${exe}\n    sha512: ${sha(windows)}\n    size: ${windows.length}\n  - url: ${dmgName}\n    sha512: ${sha(dmg)}\npath: ${exe}\nsha512: ${sha(windows)}\n`;
+  assert.throws(() => verifyDesktopUpdateMetadata('latest.yml', win, version, windows, { [dmgName]: dmg }), /must point at .* only/,
+    'latest.yml lists the installer and nothing else');
+  assert.throws(() => verifyDesktopUpdateMetadata('latest.yml', `${win}url: ${exe}\n`, version, windows), /must point at .* only/);
 });
 
 test('rejects stale desktop artifacts instead of silently mixing release versions', async (t) => {

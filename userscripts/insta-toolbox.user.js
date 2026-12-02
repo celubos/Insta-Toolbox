@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Insta Toolbox
 // @namespace    https://github.com/slaveofsolace/Insta-Toolbox
-// @version      4.7.0
+// @version      5.0.0
 // @description  Mutual Checker, Presence, and DM Unsend on Instagram.
 // @author       @slaveofsolace
 // @homepageURL  https://github.com/slaveofsolace/Insta-Toolbox
@@ -87,6 +87,9 @@
   const claimId = 'insta-toolbox-userscript-claim';
   if (!document.documentElement
     || document.getElementById(extensionRootId)
+    // The Insta Toolbox extension includes this toolbox; with it installed,
+    // a Tampermonkey copy stands down so Watch never runs twice.
+    || (document.documentElement.dataset.instaToolboxExtension === 'active' && !globalThis.__instaToolboxHost)
     || document.getElementById(rootId)
     || document.getElementById(claimId)) return;
 
@@ -12191,7 +12194,7 @@ function mountPresenceSessionPanel({
     .presence-session .presence-live-options{display:grid;grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;border:1px solid var(--insta-toolbox-line);border-radius:10px;background:var(--insta-toolbox-bg-sunken)}
     .presence-session .presence-controls{display:flex;flex-wrap:wrap;gap:8px}
     .presence-session .presence-controls .button{flex:1 1 132px;white-space:normal}
-    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border-left:3px solid var(--insta-toolbox-accent);background:var(--insta-toolbox-bg-sunken);border-radius:0 8px 8px 0}
+    .presence-session .presence-status{display:grid;gap:5px;padding:12px;border:1px solid color-mix(in srgb,var(--insta-toolbox-accent) 35%,var(--insta-toolbox-line));background:var(--insta-toolbox-bg-sunken);border-radius:8px}
     .presence-session .presence-status strong,.presence-session .presence-status span{overflow-wrap:anywhere}
     .presence-session .presence-status span{font-size:12px;line-height:1.5;color:var(--insta-toolbox-muted,var(--insta-toolbox-text))}
     .presence-session .presence-results{list-style:none;display:grid;gap:8px;margin:0;padding:0}
@@ -14037,1174 +14040,2799 @@ function mountLoadedInsights({ container, document = globalThis.document, window
 
 return Object.freeze({ summarizeLoadedPosts, readLoadedInsights, formatInsightsReport, mountLoadedInsights });
 })();
-localModules["extension/friend-watch.js"] = (() => {
+localModules["extension/watch/errors.js"] = (() => {
 
-// Friend Watch: scheduled, local relationship-change detection.
-//
-// Watches the signed-in account and up to five accounts from its own
-// Followers or Following ("friends"). Friends are identified only by the
-// numeric IDs that Instagram returned in the account's own authenticated list
-// rows; usernames are never resolved through retired lookup routes.
-//
-// Every read goes to Instagram's list route. Nothing is taken from the page:
-// the profile header counters Instagram renders are fixed at page load and
-// stay stale until a refresh, so they are never used here.
-//
-// Honesty rules:
-// - A list contributes changes only when both the previous and the current
-//   read are provably whole (Instagram ended the list and every served row is
-//   accounted for).
-// - A follow is reported as soon as it appears between two whole reads.
-// - An unfollow is reported only after the account is missing from two
-//   consecutive whole reads. When a check sees someone missing, it re-reads
-//   that one list a few seconds later in the same check, so a real unfollow
-//   is reported right away and a single omitted row never becomes a claim.
-// - Partial reads keep the previous baseline and pending state untouched.
+// Watch engine errors. Every failure has a kind the scheduler and the screens
+// can act on, so nothing is reported as "No changes" when a read failed.
 
-// Schema 2: stored lists must be proven whole (unreleased schema-1 candidates
-// could save shuffled partial reads as baselines). Older state starts fresh.
-const FRIEND_WATCH_SCHEMA = 2;
-const MAX_WATCHED_FRIENDS = 5;
-const MAX_WATCHED_LIST = 5_000;
-const INTERVAL_CHOICES_MINUTES = Object.freeze([15, 30, 60, 120, 360, 720]);
-const DEFAULT_INTERVAL_MINUTES = 30;
-const MAX_EVENTS = 500;
-const MAX_PENDING = 5_000;
-const MAX_DIRECTORY = 10_000;
-// Proven whole: profile totals matched, or union passes covered every served row.
-const PROVEN_REASONS = new Set(['pagination-complete', 'union-complete']);
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const MIN_RATE_LIMIT_WAIT = 15 * MINUTE;
-const DEFAULT_RATE_LIMIT_WAIT = HOUR;
-const MAX_RATE_LIMIT_WAIT = 24 * HOUR;
-const BUSY_RETRY_MS = 5 * MINUTE;
-const TICK_MS = MINUTE;
-// A friend with very large lists costs hundreds of requests per read, so
-// automatic checks read them at most every three hours. Check now always reads.
-const LARGE_LIST_ROWS = 1_500;
-const LARGE_LIST_GAP_MS = 3 * HOUR;
+const ERROR_KINDS = Object.freeze([
+  'aborted',
+  'account-changed',
+  'blocked-request',
+  'budget',
+  'challenge',
+  'instagram-error',
+  'invalid-response',
+  'network',
+  'not-found',
+  'query-unknown',
+  'rate-limited',
+  'route-unavailable',
+  'signed-out',
+  'timeout',
+]);
 
-const ID = /^[1-9]\d{0,29}$/;
-const NAME = /^[a-z0-9._]{1,30}$/;
-const LIST_KEY = /^[1-9]\d{0,29}:(followers|following)$/;
-const id = value => {
-  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value)
-    : typeof value === 'string' ? value.trim() : '';
-  return ID.test(text) ? text : '';
+// Kinds that pause every job, not only the one that hit them.
+const GLOBAL_STOP_KINDS = new Set(['rate-limited', 'signed-out', 'challenge', 'account-changed', 'budget']);
+// Kinds worth one quick retry inside the same request.
+const RETRYABLE_KINDS = new Set(['network', 'timeout', 'instagram-error']);
+
+class WatchError extends Error {
+  constructor(kind, message, { retryAfterMs = null, status = null, detail = '' } = {}) {
+    super(message || kind);
+    this.name = 'WatchError';
+    this.kind = ERROR_KINDS.includes(kind) ? kind : 'invalid-response';
+    this.retryAfterMs = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : null;
+    this.status = Number.isInteger(status) ? status : null;
+    this.detail = String(detail || '').slice(0, 200);
+  }
+}
+
+function asWatchError(error) {
+  if (error instanceof WatchError) return error;
+  if (error?.name === 'AbortError') return new WatchError('aborted', 'The check was stopped.');
+  return new WatchError('network', String(error?.message || error || 'Request failed').slice(0, 200));
+}
+
+// Plain words for the status line and person cards.
+function describeError(error) {
+  const kind = error?.kind || 'invalid-response';
+  switch (kind) {
+    case 'rate-limited': return 'Instagram asked to slow down.';
+    case 'signed-out': return 'Signed out of Instagram.';
+    case 'challenge': return 'Instagram wants you to confirm your account in the app.';
+    case 'account-changed': return 'A different account is signed in.';
+    case 'budget': return 'Hourly request limit reached.';
+    case 'not-found': return 'Account not found.';
+    case 'route-unavailable': return 'Instagram no longer serves this read.';
+    case 'query-unknown': return 'Waiting to learn Instagram\'s current request IDs.';
+    case 'timeout': return 'Instagram took too long to answer.';
+    case 'network': return 'Network error.';
+    case 'aborted': return 'Stopped.';
+    case 'blocked-request': return 'Request blocked by Watch safety rules.';
+    case 'instagram-error': return 'Instagram returned an error.';
+    default: return 'Instagram returned something unexpected.';
+  }
+}
+
+return Object.freeze({ ERROR_KINDS, GLOBAL_STOP_KINDS, RETRYABLE_KINDS, WatchError, asWatchError, describeError });
+})();
+localModules["extension/watch/parsers.js"] = (() => {
+const { WatchError } = localModules["extension/watch/errors.js"];
+// Pure parsers for what Instagram returns to Watch. They never see the
+// browser's storage, only response text, and they keep only the fields Watch
+// uses. Shapes were checked against live responses on 2026-12-01.
+
+
+const ID_RE = /^[1-9]\d{0,29}$/;
+const USERNAME_RE = /^[a-z0-9._]{1,30}$/;
+
+const cleanId = (value) => {
+  const text = String(value ?? '').trim();
+  return ID_RE.test(text) ? text : '';
 };
-const name = value => {
-  const text = String(value ?? '').trim().replace(/^@/, '').toLowerCase();
-  return NAME.test(text) ? text : '';
+const cleanUsername = (value) => {
+  const text = String(value ?? '').trim().replace(/^@+/, '').toLowerCase();
+  return USERNAME_RE.test(text) ? text : '';
 };
-const time = value => (Number.isSafeInteger(value) && value > 0 ? value : null);
-const listKey = (subjectId, list) => `${subjectId}:${list}`;
-const edgeKey = (fromId, toId) => `${fromId}>${toId}`;
+const num = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+const unique = (values) => [...new Set(values)];
 
-function intervalMs(minutes) {
-  return (INTERVAL_CHOICES_MINUTES.includes(minutes) ? minutes : DEFAULT_INTERVAL_MINUTES) * MINUTE;
+// Instagram sends some IDs (story media IDs, DM fbids) as JSON numbers larger
+// than JavaScript can hold exactly. Where the engine supports it, keep the
+// exact digits as a string instead of a rounded number.
+function parseJsonExact(text) {
+  return JSON.parse(text, (key, value, context) => (
+    typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)
+      && typeof context?.source === 'string' && /^\d+$/.test(context.source) ? context.source : value));
 }
 
-function emptyWatchState(accountKey) {
-  return {
-    schemaVersion: FRIEND_WATCH_SCHEMA,
-    accountKey,
-    enabled: false,
-    intervalMinutes: DEFAULT_INTERVAL_MINUTES,
-    notify: false,
-    owner: null,
-    watch: [],
-    lists: {},
-    pending: {},
-    stats: {},
-    directory: {},
-    events: [],
-    lastRunAt: null,
-    nextRunAt: null,
-    notBefore: null,
-    lastResult: null,
-  };
+// --- Home page: who is signed in, and the page tokens GraphQL reads need ---
+
+function jazoest(token) {
+  let sum = 0;
+  for (const char of String(token)) sum += char.charCodeAt(0);
+  return `2${sum}`;
 }
 
-function normalizeList(value) {
-  if (!value || typeof value !== 'object') return null;
-  const ids = [...new Set((Array.isArray(value.ids) ? value.ids : []).map(id).filter(Boolean))].slice(0, MAX_WATCHED_LIST);
-  const names = {};
-  for (const key of ids) {
-    const username = name(value.names?.[key]);
-    if (username) names[key] = username;
-  }
-  return { ids, names, natural: value.natural === true && value.proven === true, proven: value.proven === true, capturedAt: time(value.capturedAt) };
-}
-
-function normalizeEvent(value) {
-  const kind = ['follow', 'unfollow', 'rename'].includes(value?.kind) ? value.kind : '';
-  const from = { id: id(value?.from?.id), username: name(value?.from?.username) };
-  const to = { id: id(value?.to?.id), username: name(value?.to?.username) };
-  const at = time(value?.at);
-  if (!kind || !from.id || !at || (kind !== 'rename' && !to.id)) return null;
-  const note = typeof value.note === 'string' ? value.note.trim().slice(0, 80) : '';
-  return {
-    id: String(value.id || `${at}-${from.id}-${to.id}`).slice(0, 80),
-    at, kind, from, to: kind === 'rename' ? { id: '', username: to.username } : to,
-    scope: ['you', 'between', 'watched'].includes(value.scope) ? value.scope : 'watched',
-    seen: value.seen === true,
-    ...(note ? { note } : {}),
-  };
-}
-
-function normalizeStats(value) {
-  const stats = {};
-  for (const [key, entry] of Object.entries(value && typeof value === 'object' ? value : {})) {
-    if (!LIST_KEY.test(key) || !entry || typeof entry !== 'object') continue;
-    const count = Number.isSafeInteger(entry.count) && entry.count >= 0 && entry.count <= 1_000_000 ? entry.count : null;
-    if (count === null) continue;
-    stats[key] = { count, whole: entry.whole === true, at: time(entry.at), reason: String(entry.reason || '').slice(0, 40) };
-  }
-  return stats;
-}
-
-function normalizeDirectory(value) {
-  const directory = {};
-  let size = 0;
-  for (const [key, entry] of Object.entries(value && typeof value === 'object' ? value : {})) {
-    if (size >= MAX_DIRECTORY) break;
-    const username = name(entry?.username);
-    if (!id(key) || !username) continue;
-    directory[key] = { username, follower: entry.follower === true, following: entry.following === true };
-    size += 1;
-  }
-  return directory;
-}
-
-function normalizeWatchState(value, accountKey) {
-  const base = emptyWatchState(accountKey);
-  if (!value || typeof value !== 'object' || value.schemaVersion !== FRIEND_WATCH_SCHEMA
-    || value.accountKey !== accountKey) return base;
-  const owner = id(value.owner?.id) && name(value.owner?.username)
-    ? { id: id(value.owner.id), username: name(value.owner.username) } : null;
-  const watch = [];
-  for (const entry of Array.isArray(value.watch) ? value.watch : []) {
-    const entryId = id(entry?.instagramId);
-    const entryName = name(entry?.username);
-    if (!entryId || !entryName || entryId === owner?.id || watch.some(item => item.instagramId === entryId)) continue;
-    watch.push({ instagramId: entryId, username: entryName, addedAt: time(entry.addedAt) });
-    if (watch.length >= MAX_WATCHED_FRIENDS) break;
-  }
-  const lists = {};
-  for (const [key, list] of Object.entries(value.lists || {})) {
-    if (!LIST_KEY.test(key)) continue;
-    const normalized = normalizeList(list);
-    if (normalized) lists[key] = normalized;
-  }
-  const pending = {};
-  for (const [key, entry] of Object.entries(value.pending || {}).slice(0, MAX_PENDING)) {
-    if (!/^[1-9]\d{0,29}:(followers|following)\|[1-9]\d{0,29}$/.test(key)) continue;
-    const at = time(entry?.at);
-    if (at) pending[key] = { at, username: name(entry.username) };
-  }
-  return {
-    ...base,
-    enabled: value.enabled === true,
-    // Releases up to 4.6.2 stored hour choices (two to 24 hours); those slow
-    // defaults made changes appear hours late, so they move to the new default.
-    intervalMinutes: INTERVAL_CHOICES_MINUTES.includes(value.intervalMinutes) ? value.intervalMinutes : DEFAULT_INTERVAL_MINUTES,
-    notify: value.notify === true,
-    owner, watch, lists, pending,
-    stats: normalizeStats(value.stats),
-    directory: normalizeDirectory(value.directory),
-    events: (Array.isArray(value.events) ? value.events : []).map(normalizeEvent).filter(Boolean).slice(-MAX_EVENTS),
-    lastRunAt: time(value.lastRunAt),
-    nextRunAt: time(value.nextRunAt),
-    notBefore: time(value.notBefore),
-    lastResult: value.lastResult && typeof value.lastResult === 'object'
-      ? { at: time(value.lastResult.at), status: String(value.lastResult.status || '').slice(0, 40),
-        detail: String(value.lastResult.detail || '').slice(0, 300) } : null,
-  };
-}
-
-// A read is natural only when it is provably whole and every row carries a
-// numeric ID. Instagram can serve another account's list in a shifting order
-// that repeats some rows and silently omits as many others; such a read ends
-// "normally" but is not whole, so a single read counts only when every row it
-// served was unique. Instagram can also withhold hidden accounts from a page
-// after cutting it; served rows then prove nothing, so such a read never
-// counts unless the exact profile total confirmed it.
-function observationFromList({ subject, list, accounts, reason, rows, naturalEnd, withheld = 0 }) {
-  const subjectId = id(subject?.id);
-  const subjectName = name(subject?.username);
-  if (!subjectId || !subjectName || !['followers', 'following'].includes(list)) return null;
-  const served = Array.isArray(accounts) ? accounts : [];
-  const ids = [];
-  const names = {};
-  let everyRowIdentified = true;
-  for (const row of served) {
-    const rowId = id(row?.instagramId);
-    const rowName = name(row?.username);
-    if (!rowId || !rowName) { everyRowIdentified = false; continue; }
-    if (!names[rowId]) ids.push(rowId);
-    names[rowId] = rowName;
-  }
-  return {
-    subject: { id: subjectId, username: subjectName },
-    list,
-    ids,
-    names,
-    natural: everyRowIdentified && ids.length <= MAX_WATCHED_LIST
-      && (reason === 'pagination-complete' || !(Number(withheld) > 0))
-      && (PROVEN_REASONS.has(reason)
-        || (reason === 'count-unverified' && naturalEnd === true && Number.isSafeInteger(rows) && rows === ids.length)),
-    reason: String(reason || ''),
-    withheld: Number(withheld) > 0,
-  };
-}
-
-function scopeOf(fromId, toId, ownerId, watchedIds) {
-  if (fromId === ownerId || toId === ownerId) return 'you';
-  if (watchedIds.has(fromId) && watchedIds.has(toId)) return 'between';
-  return 'watched';
-}
-
-// Applies one run's observations to a normalized state and returns the next
-// state plus only the events that are new in this run.
-function applyObservations(state, observations, { now }) {
-  const next = {
-    ...state,
-    lists: { ...state.lists },
-    pending: { ...state.pending },
-    events: [...state.events],
-  };
-  const ownerId = state.owner?.id || '';
-  const watchedIds = new Set([ownerId, ...state.watch.map(entry => entry.instagramId)].filter(Boolean));
-  const fresh = [];
-  const emittedEdges = new Set();
-  let counter = 0;
-  const lastKindForEdge = (key) => {
-    for (let index = next.events.length - 1; index >= 0; index -= 1) {
-      const event = next.events[index];
-      if (event.kind !== 'rename' && edgeKey(event.from.id, event.to.id) === key) return event.kind;
-    }
-    return '';
-  };
-  const emit = (kind, from, to) => {
-    const key = edgeKey(from.id, to.id);
-    if (emittedEdges.has(key) || lastKindForEdge(key) === kind) return;
-    emittedEdges.add(key);
-    counter += 1;
-    const event = { id: `${now}-${counter}`, at: now, kind, from, to, scope: scopeOf(from.id, to.id, ownerId, watchedIds), seen: false };
-    next.events.push(event);
-    fresh.push(event);
-  };
-  const renamed = new Set();
-  for (const observation of observations.filter(Boolean)) {
-    const key = listKey(observation.subject.id, observation.list);
-    const previous = next.lists[key];
-    const subject = observation.subject;
-    const party = (otherId, otherName) => ({ id: otherId, username: otherName || '' });
-    const edge = otherId => (observation.list === 'followers'
-      ? [party(otherId, observation.names[otherId] || previous?.names?.[otherId]), subject]
-      : [subject, party(otherId, observation.names[otherId] || previous?.names?.[otherId])]);
-    if (!observation.natural) continue; // partial reads never move the baseline
-    if (!previous || !previous.natural) {
-      next.lists[key] = { ids: observation.ids, names: observation.names, natural: true, proven: true, capturedAt: now };
-      continue;
-    }
-    const current = new Set(observation.ids);
-    const before = new Set(previous.ids);
-    const baseline = new Set(previous.ids);
-    const names = { ...previous.names, ...observation.names };
-    for (const otherId of observation.ids) {
-      if (previous.names[otherId] && observation.names[otherId] && previous.names[otherId] !== observation.names[otherId]
-        && !renamed.has(otherId)) {
-        renamed.add(otherId);
-        counter += 1;
-        const event = { id: `${now}-${counter}`, at: now, kind: 'rename',
-          from: { id: otherId, username: previous.names[otherId] }, to: { id: '', username: observation.names[otherId] },
-          scope: watchedIds.has(otherId) ? 'between' : 'watched', seen: false };
-        next.events.push(event);
-        fresh.push(event);
-      }
-      delete next.pending[`${key}|${otherId}`];
-      if (!before.has(otherId)) {
-        baseline.add(otherId);
-        const [from, to] = edge(otherId);
-        emit('follow', from, to);
-      }
-    }
-    for (const otherId of previous.ids) {
-      if (current.has(otherId)) continue;
-      const pendingKey = `${key}|${otherId}`;
-      if (next.pending[pendingKey]) {
-        delete next.pending[pendingKey];
-        baseline.delete(otherId);
-        const [from, to] = edge(otherId);
-        emit('unfollow', from, to);
-      } else {
-        next.pending[pendingKey] = { at: now, username: previous.names[otherId] || '' };
-      }
-    }
-    const ids = [...baseline].slice(0, MAX_WATCHED_LIST);
-    const kept = {};
-    for (const key2 of ids) if (names[key2]) kept[key2] = names[key2];
-    next.lists[key] = { ids, names: kept, natural: true, proven: true, capturedAt: now };
-  }
-  next.events = next.events.slice(-MAX_EVENTS);
-  return { state: next, events: fresh };
-}
-
-// Accounts a whole read no longer shows, compared with the stored baseline.
-function missingFromBaseline(state, observation) {
-  if (!observation?.natural) return [];
-  const previous = state.lists[listKey(observation.subject.id, observation.list)];
-  if (!previous?.natural) return [];
-  const current = new Set(observation.ids);
-  return previous.ids.filter(otherId => !current.has(otherId));
-}
-
-// Keeps who follows the account and whom it follows, from its own reads. Any
-// row Instagram served proves that relationship, even from a partial read, so
-// a friend just followed can be added before a whole read exists.
-function updateDirectory(directory, observations) {
-  const next = { ...directory };
-  for (const observation of observations.filter(Boolean)) {
-    const flag = observation.list === 'followers' ? 'follower' : 'following';
-    const present = new Set(observation.ids);
-    if (observation.natural) {
-      for (const [key, entry] of Object.entries(next)) {
-        if (entry[flag] && !present.has(key)) next[key] = { ...entry, [flag]: false };
-      }
-    }
-    for (const otherId of observation.ids) {
-      const username = observation.names[otherId];
-      if (!username) continue;
-      next[otherId] = { follower: false, following: false, ...next[otherId], username, [flag]: true };
+// The JSON object that starts at the first "{" after `from`, read with
+// string-aware brace matching, or '' when it does not close within `limit`.
+function objectTextAfter(text, from, limit = 60_000) {
+  const start = text.indexOf('{', from);
+  if (start < 0 || start - from > 40) return '';
+  let depth = 0;
+  let inString = false;
+  const end = Math.min(text.length, start + limit);
+  for (let index = start; index < end; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === '\\') index += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
     }
   }
-  const kept = Object.entries(next).filter(([, entry]) => entry.follower || entry.following);
-  return Object.fromEntries(kept.slice(-MAX_DIRECTORY));
+  return '';
 }
 
-function describeEvent(event, ownerId = '') {
-  const at = handle => (handle ? `@${handle}` : 'an account');
-  if (event.kind === 'rename') return `${at(event.from.username)} is now ${at(event.to.username)}`;
-  const from = event.from.id === ownerId ? 'You' : at(event.from.username);
-  const to = event.to.id === ownerId ? 'you' : at(event.to.username);
-  if (event.kind === 'follow') return `${from} followed ${to}`;
-  return `${from} ${event.from.id === ownerId ? 'no longer follow' : 'no longer follows'} ${to}`;
-}
-
-function summarizeEvents(events, ownerId = '', limit = 3) {
-  if (!events.length) return '';
-  const ordered = [...events].sort((left, right) => (left.scope === 'you' ? -1 : 0) - (right.scope === 'you' ? -1 : 0));
-  const lines = ordered.slice(0, limit).map(event => describeEvent(event, ownerId));
-  return `${lines.join('; ')}${events.length > limit ? `; +${events.length - limit} more` : ''}`;
-}
-
-function computeNextRun(now, intervalMinutes, random = Math.random) {
-  const interval = intervalMs(intervalMinutes);
-  const jitter = (Math.max(0, Math.min(0.999999, random())) - 0.5) * 0.2 * interval;
-  return Math.round(now + interval + jitter);
-}
-
-function runDecision(state, now) {
-  if (!state.enabled) return { due: false, reason: 'disabled' };
-  if (state.notBefore && now < state.notBefore) return { due: false, reason: 'cooldown', waitMs: state.notBefore - now };
-  if (state.nextRunAt && now < state.nextRunAt) return { due: false, reason: 'scheduled', waitMs: state.nextRunAt - now };
-  return { due: true, reason: state.nextRunAt ? 'scheduled-time' : 'first-run' };
-}
-
-function rateLimitUntil(now, retryDelayMs) {
-  const wait = Number.isFinite(retryDelayMs) && retryDelayMs > 0 ? retryDelayMs : DEFAULT_RATE_LIMIT_WAIT;
-  return now + Math.min(MAX_RATE_LIMIT_WAIT, Math.max(MIN_RATE_LIMIT_WAIT, wait));
-}
-
-const STOP_CODES = new Set(['session-expired', 'challenge', 'action-blocked']);
-const LIST_LABEL = { followers: 'followers', following: 'following' };
-
-// The controller owns scheduling, locking and storage. Instagram access is
-// injected so the same audited read engine is used and tests stay offline.
-function createFriendWatch({
-  account,
-  storage,
-  readOwn,
-  readById,
-  withLock,
-  notify = () => false,
-  busy = () => false,
-  now = Date.now,
-  random = Math.random,
-  sleep = (ms, signal) => new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(Object.assign(new Error('stopped'), { code: 'stopped' })); return; }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener?.('abort', () => { clearTimeout(timer); reject(Object.assign(new Error('stopped'), { code: 'stopped' })); }, { once: true });
-  }),
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
-  subjectGapMs = () => 4_000 + Math.floor(random() * 6_000),
-  confirmGapMs = () => 6_000 + Math.floor(random() * 6_000),
-} = {}) {
-  for (const [label, value] of Object.entries({ account, storage, readOwn, readById, withLock })) {
-    if (!value) throw new Error(`friend-watch-${label}-required`);
+// One "PolarisViewer" config: its data object's id and username. Instagram
+// puts long profile-photo addresses before the username, so the whole object
+// is read, not a fixed slice.
+function viewerRecord(text, index) {
+  const objectText = objectTextAfter(text, index + '"PolarisViewer"'.length);
+  if (objectText) {
+    try {
+      const data = JSON.parse(objectText)?.data;
+      if (data && typeof data === 'object') {
+        return { id: cleanId(typeof data.id === 'string' ? data.id : ''), username: cleanUsername(data.username) };
+      }
+    } catch { /* fall through to the field search */ }
   }
-  const listeners = new Set();
-  let controller = null;
-  let progress = '';
-  let timer = null;
-  let disposed = false;
+  const part = objectText || text.slice(index, index + 700);
+  return { id: cleanId(part.match(/"id":"(\d+)"/)?.[1] || ''), username: cleanUsername(part.match(/"username":"([^"]+)"/)?.[1]) };
+}
 
-  const currentAccount = () => {
-    const value = account();
-    return value?.verified && value.accountKey && name(value.username)
-      ? { accountKey: value.accountKey, username: name(value.username) } : null;
+function parseHomeSession(html) {
+  const text = String(html || '');
+  const viewers = [...text.matchAll(/"PolarisViewer"/g)].map((match) => viewerRecord(text, match.index));
+  const viewerIds = unique(viewers.map((viewer) => viewer.id).filter(Boolean));
+  const viewerNames = unique(viewers.map((viewer) => viewer.username).filter(Boolean));
+  const scopedIds = unique([...text.matchAll(/"appScopedIdentity":"(\d+)"/g)].map((match) => match[1]));
+  const bound = viewerIds.length === 1 && scopedIds.length === 1 && viewerIds[0] === scopedIds[0];
+  const tokens = {
+    fbDtsg: text.match(/"DTSGInitialData",\[\],\{"token":"([^"]+)"/)?.[1] || null,
+    lsd: text.match(/"LSD",\[\],\{"token":"([^"]+)"/)?.[1] || null,
+    csrf: text.match(/"csrf_token":"([^"]+)"/)?.[1] || null,
   };
-  const load = (accountKey) => normalizeWatchState(storage.read(accountKey), accountKey);
-  const save = async (state) => { await storage.write(state.accountKey, state); return state; };
-  const publish = () => { for (const listener of listeners) { try { listener(snapshot()); } catch { /* listener errors stay local */ } } };
-  const setProgress = (text) => { progress = text; publish(); };
-  // A list Instagram reshuffles is read more than once; later passes restart
-  // their own count, so show the most found so far instead of a count that
-  // seems to go backwards.
-  let mostFound = new Map();
-  const progressFor = (who) => (event) => {
-    if (event?.phase !== 'loading' || !LIST_LABEL[event.listType]) return;
-    const key = `${who}:${event.listType}`;
-    const found = Number(event.found) || 0;
-    const most = Math.max(found, mostFound.get(key) || 0);
-    mostFound.set(key, most);
-    setProgress(found < most
-      ? `Re-reading ${who} ${LIST_LABEL[event.listType]} to catch reshuffled accounts · ${most} found`
-      : `Reading ${who} ${LIST_LABEL[event.listType]} · ${found} account${found === 1 ? '' : 's'} so far`);
+  const config = {
+    spinR: text.match(/"__spin_r":(\d+)/)?.[1] || null,
+    spinB: text.match(/"__spin_b":"([^"]+)"/)?.[1] || null,
+    spinT: text.match(/"__spin_t":(\d+)/)?.[1] || null,
+    hasteSession: text.match(/"haste_session":"([^"]+)"/)?.[1] || null,
   };
-
-  function snapshot() {
-    const viewer = currentAccount();
-    const state = viewer ? load(viewer.accountKey) : null;
-    return Object.freeze({
-      available: Boolean(viewer),
-      running: Boolean(controller),
-      progress,
-      state,
-      unseen: state ? state.events.filter(event => !event.seen).length : 0,
-      decision: state ? runDecision(state, now()) : null,
-    });
-  }
-
-  async function update(mutator) {
-    const viewer = currentAccount();
-    if (!viewer) throw new Error('Open Instagram while signed in to use Friend Watch.');
-    const state = load(viewer.accountKey);
-    const next = await mutator(state, viewer);
-    if (next) await save(next);
-    publish();
-    return next || state;
-  }
-
-  async function run({ manual = false } = {}) {
-    if (controller || disposed) return { ran: false, reason: controller ? 'running' : 'disposed' };
-    const viewer = currentAccount();
-    if (!viewer) return { ran: false, reason: 'account-unverified' };
-    if (busy()) {
-      if (!manual) await update(state => ({ ...state, nextRunAt: Math.max(state.nextRunAt || 0, now() + BUSY_RETRY_MS) }));
-      return { ran: false, reason: 'busy' };
-    }
-    const lockResult = await withLock(`insta-toolbox:friend-watch:${viewer.accountKey}`, async () => {
-      let state = load(viewer.accountKey);
-      if (!manual && !runDecision(state, now()).due) return { ran: false, reason: 'not-due' };
-      if (manual && state.notBefore && now() < state.notBefore) return { ran: false, reason: 'cooldown' };
-      const active = new AbortController();
-      controller = active;
-      mostFound = new Map();
-      const observations = [];
-      const notes = [];
-      let status = 'complete';
-      const observe = (subject, result, list) => observationFromList({ subject, list, accounts: result?.[list],
-        reason: result?.reasons?.[list], rows: result?.rows?.[list], naturalEnd: result?.ends?.[list],
-        withheld: result?.withheld?.[list] });
-      // Someone missing from a whole read is re-read once, a few seconds later,
-      // in this same check. Two whole reads in a row confirm the unfollow now
-      // instead of one full interval later.
-      const confirmMisses = async (subject, found, reread, who) => {
-        for (const observation of found) {
-          if (active.signal.aborted || !missingFromBaseline(state, observation).length) continue;
-          await sleep(confirmGapMs(), active.signal);
-          setProgress(`Double-checking ${who} ${LIST_LABEL[observation.list]}…`);
-          const again = await reread(observation.list);
-          observations.push(observe(subject, again, observation.list));
-        }
-      };
-      try {
-        setProgress(`Reading your followers and following…`);
-        const own = await readOwn({ username: viewer.username, signal: active.signal, onProgress: progressFor('your') });
-        const ownerId = id(own?.subjectInstagramId || own?.userId);
-        if (name(own?.username) !== viewer.username || !ownerId) {
-          throw Object.assign(new Error('Your own account could not be bound to its numeric ID. Nothing was compared.'), { code: 'owner-unbound' });
-        }
-        if (state.owner && state.owner.id !== ownerId) {
-          throw Object.assign(new Error('The signed-in account changed. Friend Watch stopped.'), { code: 'account-changed' });
-        }
-        state = { ...state, owner: { id: ownerId, username: viewer.username } };
-        const owner = state.owner;
-        const lists = ['followers', 'following'];
-        const ownObservations = lists.map(list => observe(owner, own, list));
-        // Even a partial own read proves who it showed (for adding friends).
-        const ownStart = observations.length;
-        observations.push(...ownObservations);
-        // The account's own lists can shuffle too (live: 85 rows, 84 unique).
-        // Re-read them by the ID bound in this same run until they are whole.
-        if (ownObservations.some(item => !item?.natural)) {
-          setProgress('Re-reading your lists until every account is accounted for…');
-          try {
-            const whole = await readById({ username: viewer.username, userId: ownerId, signal: active.signal,
-              onProgress: progressFor('your') });
-            lists.forEach((list, index) => {
-              if (ownObservations[index]?.natural) return;
-              const candidate = observe(owner, whole, list);
-              if (candidate?.natural) { ownObservations[index] = candidate; observations[ownStart + index] = candidate; }
-            });
-          } catch (error) {
-            if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
-            notes.push(`Your lists could not be re-read (${String(error?.message || 'unavailable').slice(0, 80)})`);
-          }
-        }
-        await confirmMisses(owner, ownObservations, list => readOwn({ username: viewer.username, signal: active.signal,
-          lists: [list], onProgress: progressFor('your') }), 'your');
-        for (const [index, friend] of state.watch.entries()) {
-          if (active.signal.aborted) break;
-          const check = currentAccount();
-          if (!check || check.accountKey !== viewer.accountKey) {
-            throw Object.assign(new Error('The signed-in account changed. Friend Watch stopped.'), { code: 'account-changed' });
-          }
-          const sizes = ['followers', 'following'].map(list => state.stats[listKey(friend.instagramId, list)]);
-          const rows = sizes.reduce((total, entry) => total + (entry?.count || 0), 0);
-          const lastAt = Math.min(...sizes.map(entry => entry?.at || 0));
-          if (!manual && rows > LARGE_LIST_ROWS && lastAt && now() - lastAt < LARGE_LIST_GAP_MS) {
-            notes.push(`@${friend.username} has large lists and is read every 3 hours`);
-            continue;
-          }
-          await sleep(subjectGapMs(index), active.signal);
-          const who = `@${friend.username}'s`;
-          setProgress(`Reading ${who} lists (${index + 1} of ${state.watch.length})…`);
-          try {
-            const result = await readById({ username: friend.username, userId: friend.instagramId, signal: active.signal,
-              onProgress: progressFor(who) });
-            const subject = { id: friend.instagramId, username: name(result?.username) || friend.username };
-            const found = ['followers', 'following'].map(list => observe(subject, result, list));
-            observations.push(...found);
-            await confirmMisses(subject, found, list => readById({ username: friend.username, userId: friend.instagramId,
-              signal: active.signal, lists: [list], onProgress: progressFor(who) }), who);
-          } catch (error) {
-            if (error?.code === 'rate-limited' || STOP_CODES.has(error?.code) || error?.code === 'stopped') throw error;
-            notes.push(`@${friend.username} could not be read (${String(error?.message || 'unavailable').slice(0, 80)})`);
-          }
-        }
-      } catch (error) {
-        status = error?.code === 'stopped' ? 'stopped' : error?.code === 'rate-limited' ? 'rate-limited'
-          : STOP_CODES.has(error?.code) ? 'restricted' : 'failed';
-        notes.push(String(error?.message || 'Friend Watch stopped.').slice(0, 160));
-        if (status === 'rate-limited') state = { ...state, notBefore: rateLimitUntil(now(), error?.retryDelayMs) };
-      } finally {
-        controller = null;
-        progress = '';
-      }
-      const at = now();
-      const applied = applyObservations(state, observations, { now: at });
-      const ownerId = applied.state.owner?.id || '';
-      const ownObservations = observations.filter(item => item && item.subject.id === ownerId);
-      const directory = updateDirectory(applied.state.directory, ownObservations);
-      // Context the owner cares about: whether they follow the account back.
-      for (const event of applied.events) {
-        if (event.kind === 'rename' || event.to.id !== ownerId) continue;
-        const entry = directory[event.from.id];
-        if (event.kind === 'follow') event.note = entry?.following ? 'You follow them too' : "You don't follow them back";
-        else if (entry?.following) event.note = 'You still follow them';
-      }
-      const stats = { ...applied.state.stats };
-      for (const observation of observations.filter(Boolean)) {
-        if (observation.reason === 'not-read') continue;
-        stats[listKey(observation.subject.id, observation.list)] = {
-          count: observation.ids.length, whole: observation.natural, at, reason: observation.reason.slice(0, 40),
-        };
-      }
-      const partial = [...new Set(observations.filter(item => item && !item.natural && item.reason !== 'not-read')
-        .map(item => `@${item.subject.username} ${item.list}`))];
-      if (partial.length) notes.push(`Partial, no changes taken from: ${partial.join(', ')}`);
-      const next = {
-        ...applied.state,
-        stats,
-        directory,
-        lastRunAt: at,
-        nextRunAt: computeNextRun(at, applied.state.intervalMinutes, random),
-        lastResult: {
-          at,
-          status,
-          detail: [
-            applied.events.length ? `${applied.events.length} change${applied.events.length === 1 ? '' : 's'}` : 'No changes',
-            ...notes,
-          ].join('. ').slice(0, 300),
-        },
-      };
-      await save(next);
-      if (applied.events.length && next.notify) {
-        try { notify('Friend Watch', summarizeEvents(applied.events, next.owner?.id)); } catch { /* notification failures stay local */ }
-      }
-      publish();
-      return { ran: true, status, events: applied.events };
-    });
-    if (lockResult === undefined) return { ran: false, reason: 'locked' };
-    return lockResult;
-  }
-
-  function schedule() {
-    if (disposed) return;
-    clearTimer(timer);
-    timer = setTimer(async () => {
-      try { await run(); } catch { /* the next tick retries */ }
-      schedule();
-    }, TICK_MS);
-  }
-
-  const findFriend = (state, handle) => {
-    const fromDirectory = Object.entries(state.directory || {}).find(([, entry]) => entry.username === handle);
-    if (fromDirectory) return fromDirectory[0];
-    if (!state.owner) return '';
-    const fromLists = ['followers', 'following']
-      .map(list => state.lists[listKey(state.owner.id, list)])
-      .flatMap(list => Object.entries(list?.names || {})).find(([, value]) => value === handle);
-    return fromLists ? fromLists[0] : '';
-  };
-
+  let state = 'unknown';
+  if (bound) state = 'bound';
+  else if (!viewerIds.length && !scopedIds.length && text.length > 1000) state = 'signed-out';
   return Object.freeze({
-    start() { schedule(); void run().catch(() => {}); },
-    checkNow: () => run({ manual: true }),
-    stop() { controller?.abort(); },
-    busy: () => Boolean(controller),
-    snapshot,
-    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    async setEnabled(enabled) {
-      const next = await update(state => ({ ...state, enabled: enabled === true,
-        nextRunAt: enabled === true ? now() : state.nextRunAt }));
-      // Turning it on starts the first check now instead of on the next tick.
-      if (enabled === true && !controller) void run().catch(() => {});
-      return next;
-    },
-    setInterval: minutes => update(state => {
-      const chosen = INTERVAL_CHOICES_MINUTES.includes(minutes) ? minutes : state.intervalMinutes;
-      return { ...state, intervalMinutes: chosen,
-        nextRunAt: state.lastRunAt ? computeNextRun(state.lastRunAt, chosen, random) : state.nextRunAt };
-    }),
-    setNotify: enabled => update(state => ({ ...state, notify: enabled === true })),
-    // People the account follows or is followed by, for one-click adding.
-    suggestions(query = '', limit = 8) {
-      const viewer = currentAccount();
-      if (!viewer) return [];
-      const state = load(viewer.accountKey);
-      const watched = new Set(state.watch.map(entry => entry.instagramId));
-      const text = String(query || '').trim().replace(/^@/, '').toLowerCase();
-      return Object.entries(state.directory)
-        .filter(([key, entry]) => !watched.has(key) && key !== state.owner?.id && (!text || entry.username.includes(text)))
-        .sort(([, left], [, right]) => {
-          const rank = entry => (entry.username.startsWith(text) ? 0 : 1) + (entry.follower && entry.following ? 0 : 0.5);
-          return rank(left) - rank(right) || left.username.localeCompare(right.username);
-        })
-        .slice(0, Math.max(1, Math.min(50, limit)))
-        .map(([key, entry]) => ({ instagramId: key, ...entry }));
-    },
-    async addWatch(username) {
-      const handle = name(username);
-      if (!handle) throw new Error('Enter an Instagram username.');
-      const viewer = currentAccount();
-      if (!viewer) throw new Error('Open Instagram while signed in to use Friend Watch.');
-      // No separate "check first" step: read the account's own lists when they
-      // are missing or the friend is newer than the last check.
-      const before = load(viewer.accountKey);
-      const alreadyWatched = before.watch.some(entry => entry.username === handle);
-      if (!controller && !alreadyWatched && handle !== before.owner?.username && (!before.owner || !findFriend(before, handle))) {
-        await run({ manual: true });
-      }
-      return update(state => {
-        if (!state.owner) {
-          throw new Error(`Friend Watch could not read your Followers and Following yet. ${state.lastResult?.detail || ''}`.trim());
-        }
-        if (handle === state.owner.username) throw new Error('Your own account is always watched.');
-        if (state.watch.length >= MAX_WATCHED_FRIENDS) throw new Error(`Friend Watch follows up to ${MAX_WATCHED_FRIENDS} friends.`);
-        if (state.watch.some(entry => entry.username === handle)) throw new Error(`@${handle} is already watched.`);
-        const match = findFriend(state, handle);
-        if (!match) throw new Error(`@${handle} is not in your Followers or Following.`);
-        // Adding the first friend turns automatic checks on; it stays one switch to turn off.
-        const turnOn = state.watch.length === 0 && !state.enabled;
-        return { ...state, watch: [...state.watch, { instagramId: match, username: handle, addedAt: now() }],
-          enabled: state.enabled || turnOn,
-          nextRunAt: turnOn ? computeNextRun(now(), state.intervalMinutes, random) : state.nextRunAt };
-      });
-    },
-    removeWatch: instagramId => update(state => ({ ...state,
-      watch: state.watch.filter(entry => entry.instagramId !== id(instagramId)),
-      lists: Object.fromEntries(Object.entries(state.lists).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
-      pending: Object.fromEntries(Object.entries(state.pending).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
-      stats: Object.fromEntries(Object.entries(state.stats).filter(([key]) => !key.startsWith(`${id(instagramId)}:`))),
-    })),
-    markSeen: () => update(state => (state.events.some(event => !event.seen)
-      ? { ...state, events: state.events.map(event => ({ ...event, seen: true })) } : null)),
-    dispose() { disposed = true; clearTimer(timer); controller?.abort(); listeners.clear(); },
+    state,
+    viewerId: bound ? cleanId(viewerIds[0]) : '',
+    username: bound && viewerNames.length === 1 ? viewerNames[0] : '',
+    tokens: Object.freeze(tokens),
+    config: Object.freeze(config),
   });
 }
 
-return Object.freeze({ FRIEND_WATCH_SCHEMA, MAX_WATCHED_FRIENDS, MAX_WATCHED_LIST, INTERVAL_CHOICES_MINUTES, DEFAULT_INTERVAL_MINUTES, MAX_EVENTS, LARGE_LIST_ROWS, LARGE_LIST_GAP_MS, intervalMs, emptyWatchState, normalizeWatchState, observationFromList, applyObservations, missingFromBaseline, updateDirectory, describeEvent, summarizeEvents, computeNextRun, runDecision, rateLimitUntil, createFriendWatch });
+// --- Followers / Following pages ---
+
+function parseFriendshipPage(json) {
+  if (!json || typeof json !== 'object' || json.status !== 'ok' || !Array.isArray(json.users)) {
+    throw new WatchError('invalid-response', 'Instagram returned an invalid list page.');
+  }
+  const rows = [];
+  for (const user of json.users) {
+    const id = cleanId(user?.pk ?? user?.pk_id ?? user?.id);
+    const username = cleanUsername(user?.username);
+    if (!id || !username) continue;
+    rows.push({
+      id,
+      username,
+      isPrivate: user.is_private === true,
+      latestReelMedia: num(user.latest_reel_media) || 0,
+    });
+  }
+  const next = json.next_max_id;
+  const nextMaxId = typeof next === 'string' || typeof next === 'number' ? String(next) : null;
+  return {
+    rows,
+    served: json.users.length,
+    nextMaxId: nextMaxId || null,
+    hasMore: json.has_more === true || (json.has_more === undefined && Boolean(nextMaxId)),
+    limited: json.should_limit_list_of_followers === true,
+  };
+}
+
+// --- Profile page HTML: does the account exist, and its public counts ---
+
+function parseCount(raw, suffix) {
+  const cleaned = String(raw || '').replace(/,/g, '');
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return null;
+  const scale = { k: 1_000, m: 1_000_000, b: 1_000_000_000 }[String(suffix || '').toLowerCase()] || 1;
+  return { value: Math.round(value * scale), exact: scale === 1 && !cleaned.includes('.') };
+}
+
+function parseProfileHtml(html) {
+  const text = String(html || '');
+  const profileId = cleanId(text.match(/"profilePage_(\d+)"/)?.[1] || text.match(/"profile_id":"(\d+)"/)?.[1]);
+  const meta = text.match(/<meta[^>]+content="([^"]*?Followers,[^"]*?Following,[^"]*?Posts[^"]*)"/i)?.[1] || '';
+  const counts = {};
+  for (const [key, label] of [['followers', 'Followers'], ['following', 'Following'], ['posts', 'Posts']]) {
+    const match = meta.match(new RegExp(`([\\d.,]+)\\s*([KMBkmb]?)\\s+${label}`));
+    counts[key] = match ? parseCount(match[1], match[2]) : null;
+  }
+  return { exists: Boolean(profileId || meta), profileId, counts };
+}
+
+// --- Stories tray (accounts you follow with live stories) ---
+
+function parseReelsTray(json) {
+  if (!json || typeof json !== 'object' || json.status !== 'ok' || !Array.isArray(json.tray)) {
+    throw new WatchError('invalid-response', 'Instagram returned an invalid stories tray.');
+  }
+  const reels = [];
+  for (const reel of json.tray) {
+    const userId = cleanId(reel?.user?.pk ?? reel?.user?.pk_id ?? reel?.id);
+    if (!userId) continue;
+    reels.push({
+      userId,
+      username: cleanUsername(reel?.user?.username),
+      mediaIds: Array.isArray(reel.media_ids) ? unique(reel.media_ids.map((value) => cleanId(value)).filter(Boolean)) : [],
+      latestReelMedia: num(reel.latest_reel_media) || 0,
+      expiringAt: num(reel.expiring_at) || 0,
+    });
+  }
+  return reels;
+}
+
+// Instagram media IDs carry their creation time in the high bits.
+const MEDIA_EPOCH_MS = 1314220021721n;
+function mediaIdTime(mediaId) {
+  try {
+    const value = BigInt(cleanId(mediaId) || '0');
+    if (value <= 0n) return null;
+    return Number((value >> 23n) + MEDIA_EPOCH_MS);
+  } catch {
+    return null;
+  }
+}
+
+// --- GraphQL responses ---
+
+function parseGraphqlText(text) {
+  const raw = String(text || '').replace(/^for \(;;\);/, '');
+  let json;
+  try {
+    json = parseJsonExact(raw);
+  } catch {
+    throw new WatchError('invalid-response', 'Instagram returned an unreadable answer.');
+  }
+  if (json && typeof json.error === 'number') {
+    throw new WatchError('instagram-error', String(json.errorSummary || 'Instagram returned an error.').slice(0, 120), { detail: `code ${json.error}` });
+  }
+  if (json && Array.isArray(json.errors) && !json.data) {
+    throw new WatchError('instagram-error', String(json.errors[0]?.message || 'Instagram returned an error.').slice(0, 120));
+  }
+  if (!json || typeof json !== 'object' || !json.data) {
+    throw new WatchError('invalid-response', 'Instagram returned an empty answer.');
+  }
+  return json;
+}
+
+function walk(value, visit, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 40) return;
+  if (visit(value) === false) return;
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    if (child && typeof child === 'object') walk(child, visit, depth + 1);
+  }
+}
+
+// Thread answers name the message `message_id`; inbox previews (seen live)
+// carry the same "mid.$..." value in `id` next to `timestamp_ms`.
+function messageIdOf(node) {
+  if (typeof node.message_id === 'string' && node.message_id.trim()) return node.message_id.trim().slice(0, 120);
+  if (typeof node.id === 'string' && node.id.startsWith('mid.') && node.timestamp_ms != null) return node.id.slice(0, 120);
+  return '';
+}
+
+const MEDIA_HOST = /(^|\.)(cdninstagram\.com|fbcdn\.net)$/;
+// Image and video addresses inside a message (photos, videos, shared posts),
+// limited to Instagram's own media hosts.
+function mediaUrlsOf(content, limit = 4) {
+  const found = [];
+  const visit = (value, key, depth) => {
+    if (found.length >= limit || depth > 8 || value == null) return;
+    if (typeof value === 'string') {
+      if (!/^(uri|url|src|image_url|video_url|preview_url|playable_url)$/i.test(key || '')) return;
+      try {
+        const url = new URL(value);
+        if (url.protocol === 'https:' && MEDIA_HOST.test(url.hostname) && !found.includes(url.href)) found.push(url.href);
+      } catch { /* not a URL */ }
+      return;
+    }
+    if (typeof value === 'object') for (const [childKey, child] of Object.entries(value)) visit(child, childKey, depth + 1);
+  };
+  visit(content, '', 0);
+  return found;
+}
+
+function parseMessage(node) {
+  const id = messageIdOf(node);
+  if (!id) return null;
+  const textBody = typeof node.content?.text_body === 'string' ? node.content.text_body : null;
+  const contentType = node.content_type ?? node.content?.content_type;
+  return {
+    id,
+    senderFbid: cleanId(node.sender_fbid ?? node.sender?.interop_messaging_user_fbid),
+    timestampMs: num(node.timestamp_ms) || 0,
+    contentType: typeof contentType === 'string' ? contentType.slice(0, 40) : '',
+    text: textBody,
+    tombstone: node.tombstone_reason == null ? null : String(node.tombstone_reason).slice(0, 40),
+    mediaUrls: mediaUrlsOf(node.content),
+  };
+}
+
+function parseThreadUser(node) {
+  const id = cleanId(node.pk ?? node.id);
+  const username = cleanUsername(node.username);
+  if (!id || !username) return null;
+  const status = node.friendship_status && typeof node.friendship_status === 'object' ? node.friendship_status : {};
+  return {
+    id,
+    username,
+    fbid: cleanId(node.interop_messaging_user_fbid),
+    following: status.following === true,
+    blocking: status.blocking === true,
+    restricted: status.is_restricted === true,
+  };
+}
+
+// Finds every DM thread in an inbox or thread answer, with the messages and
+// people it carries. The walk keys on field names, not on the outer layout,
+// so a reshuffled wrapper does not break it.
+function parseDirectThreads(json) {
+  const threads = new Map();
+  walk(json?.data, (node) => {
+    const fbid = cleanId(node.thread_fbid);
+    if (!fbid || !(node.slide_messages || node.users)) return true;
+    const thread = threads.get(fbid) || { fbid, isGroup: false, viewerFbid: '', users: [], messages: [] };
+    thread.isGroup = thread.isGroup || node.is_group === true || (Array.isArray(node.users) && node.users.length > 1);
+    thread.viewerFbid = thread.viewerFbid || cleanId(node.viewer_id);
+    for (const user of Array.isArray(node.users) ? node.users : []) {
+      const parsed = user && typeof user === 'object' ? parseThreadUser(user) : null;
+      if (parsed && !thread.users.some((entry) => entry.id === parsed.id)) thread.users.push(parsed);
+    }
+    walk(node.slide_messages, (child) => {
+      if (messageIdOf(child)) {
+        const message = parseMessage(child);
+        if (message && !thread.messages.some((entry) => entry.id === message.id)) thread.messages.push(message);
+        return false;
+      }
+      return true;
+    });
+    threads.set(fbid, thread);
+    return false;
+  });
+  for (const thread of threads.values()) thread.messages.sort((a, b) => a.timestampMs - b.timestampMs);
+  return [...threads.values()];
+}
+
+return Object.freeze({ cleanId, cleanUsername, parseJsonExact, jazoest, objectTextAfter, parseHomeSession, parseFriendshipPage, parseProfileHtml, parseReelsTray, mediaIdTime, parseGraphqlText, mediaUrlsOf, parseDirectThreads });
 })();
-localModules["extension/friend-watch-panel.js"] = (() => {
-const { INTERVAL_CHOICES_MINUTES, MAX_WATCHED_FRIENDS, describeEvent } = localModules["extension/friend-watch.js"];
+localModules["extension/watch/import-47.js"] = (() => {
+const { cleanId, cleanUsername } = localModules["extension/watch/parsers.js"];
+// Brings Friend Watch 4.6/4.7 history into Watch 5.0: the owner, the watched
+// friends, every list 4.7 had proven whole (as the baseline), and the change
+// history. Anything 4.7 had not proven whole is left out, so the first 5.0 read
+// decides it.
+//
+// Three files are accepted:
+// - the history file the 5.0 Tampermonkey Watch tab saves from the state 4.7
+//   left in Tampermonkey (every signed-in account, with lists);
+// - 4.7's own "Download changes" file (owner, friends and changes, no lists);
+// - a raw 4.7 state object.
 
-const FEED_LIMIT = 60;
-const SUGGESTION_LIMIT = 6;
 
-function duration(ms) {
-  const minutes = Math.max(1, Math.round(ms / 60_000));
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+const LIST_KEY = /^([1-9]\d{0,29}):(followers|following)$/;
+const FRIEND_WATCH_HISTORY_SCHEMA = 'insta-toolbox-friend-watch-history';
+const FRIEND_WATCH_DOWNLOAD_SCHEMA = 'insta-toolbox-friend-watch';
+const STATE_SCHEMA = 2;
+const NOT_47 = 'This is not a Friend Watch 4.7 download.';
+
+// The Tampermonkey Watch tab keeps only what the import uses.
+function friendWatchHistoryFile(states, { at = Date.now() } = {}) {
+  const accounts = [];
+  for (const state of Array.isArray(states) ? states : []) {
+    if (!state || typeof state !== 'object' || state.schemaVersion !== STATE_SCHEMA) continue;
+    const id = cleanId(state.owner?.id);
+    const username = cleanUsername(state.owner?.username);
+    if (!id || !username || accounts.some((account) => account.owner.id === id)) continue;
+    accounts.push({
+      schemaVersion: STATE_SCHEMA,
+      owner: { id, username },
+      watch: Array.isArray(state.watch) ? state.watch : [],
+      lists: state.lists && typeof state.lists === 'object' ? state.lists : {},
+      events: Array.isArray(state.events) ? state.events : [],
+    });
+  }
+  return { schema: FRIEND_WATCH_HISTORY_SCHEMA, schemaVersion: 1, exportedAt: new Date(at).toISOString(), accounts };
 }
 
-function clock(at) {
-  try { return new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
-  catch { return ''; }
+// Picks the one 4.7 state to import. A history file can hold several
+// accounts; the one signed in to Watch wins.
+function pick47(snapshot, ownerId) {
+  if (!snapshot || typeof snapshot !== 'object') throw new Error(NOT_47);
+  if (snapshot.schema === FRIEND_WATCH_HISTORY_SCHEMA) {
+    const accounts = (Array.isArray(snapshot.accounts) ? snapshot.accounts : []).filter((entry) => entry && typeof entry === 'object');
+    if (!accounts.length) throw new Error('The 4.7 download has no account in it.');
+    const match = ownerId ? accounts.find((entry) => cleanId(entry.owner?.id) === ownerId) : null;
+    if (match) return { state: match, withLists: true };
+    if (accounts.length === 1) return { state: accounts[0], withLists: true };
+    if (ownerId) throw new Error('That 4.7 download belongs to a different account.');
+    throw new Error('That file holds more than one account. Sign in to Instagram in the app first, then import it again.');
+  }
+  if (snapshot.schema === FRIEND_WATCH_DOWNLOAD_SCHEMA && snapshot.schemaVersion === 1) return { state: snapshot, withLists: false };
+  if (snapshot.schema === undefined && snapshot.schemaVersion === STATE_SCHEMA) return { state: snapshot, withLists: true };
+  throw new Error(NOT_47);
 }
 
-function timeOfDay(at) {
-  try { return new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-  catch { return ''; }
+// 4.7 events read "from followed to" (from is the follower).
+function eventFrom47(entry, ownerId, watchedIds) {
+  const kind = entry?.kind;
+  const at = Number(entry?.at);
+  if (!['follow', 'unfollow', 'rename'].includes(kind) || !Number.isFinite(at)) return null;
+  const from = { id: cleanId(entry.from?.id), username: cleanUsername(entry.from?.username) };
+  const to = { id: cleanId(entry.to?.id), username: cleanUsername(entry.to?.username) };
+  if (!from.id) return null;
+  if (kind === 'rename') {
+    return { id: `import-${entry.id || at}`, at, type: 'follow', change: 'renamed', status: 'confirmed', imported: true,
+      subject: { id: ownerId, username: '', isOwner: true }, list: 'followers',
+      account: { id: from.id, username: to.username, previousUsername: from.username }, seen: entry.seen === true };
+  }
+  if (!to.id) return null;
+  // Watch events hang off the watched person: when the followed side is you
+  // or a watched friend, it is their Followers; otherwise the follower's
+  // Following.
+  const followedIsWatched = to.id === ownerId || watchedIds.has(to.id);
+  const subject = followedIsWatched
+    ? { id: to.id, username: to.username, isOwner: to.id === ownerId }
+    : { id: from.id, username: from.username, isOwner: from.id === ownerId };
+  const account = followedIsWatched ? from : to;
+  const list = followedIsWatched ? 'followers' : 'following';
+  return {
+    id: `import-${entry.id || `${at}-${from.id}-${to.id}`}`.slice(0, 100),
+    at,
+    type: 'follow',
+    change: kind === 'follow' ? 'added' : 'removed',
+    status: 'confirmed',
+    imported: true,
+    subject,
+    list,
+    account,
+    seen: entry.seen === true,
+  };
 }
+
+function importFriendWatch47(file, { at = Date.now(), ownerId = null } = {}) {
+  const { state: snapshot, withLists } = pick47(file, cleanId(ownerId));
+  const owner = cleanId(snapshot.owner?.id) && cleanUsername(snapshot.owner?.username)
+    ? { id: cleanId(snapshot.owner.id), username: cleanUsername(snapshot.owner.username) } : null;
+  if (!owner) throw new Error('The 4.7 download has no account in it.');
+  const people = [];
+  for (const entry of Array.isArray(snapshot.watch) ? snapshot.watch : []) {
+    const id = cleanId(entry?.instagramId);
+    const username = cleanUsername(entry?.username);
+    if (id && username && id !== owner.id && !people.some((person) => person.id === id)) {
+      people.push({ id, username, addedAt: Number(entry.addedAt) || at, largestList: 0 });
+    }
+  }
+  const lists = {};
+  for (const [key, list] of Object.entries(withLists ? snapshot.lists || {} : {})) {
+    const match = key.match(LIST_KEY);
+    if (!match || list?.proven !== true || !Array.isArray(list.ids)) continue;
+    const capturedAt = Number(list.capturedAt) || at;
+    const members = {};
+    for (const raw of list.ids) {
+      const id = cleanId(raw);
+      const username = cleanUsername(list.names?.[raw]);
+      if (id && username) members[id] = { u: username, first: capturedAt, last: capturedAt };
+    }
+    lists[key] = { baseline: { wholeAt: capturedAt, members }, maybe: {}, lastRead: null };
+  }
+  const watchedIds = new Set(people.map((person) => person.id));
+  const events = (Array.isArray(snapshot.events) ? snapshot.events : []).map((entry) => eventFrom47(entry, owner.id, watchedIds)).filter(Boolean);
+  return { owner, people, lists, events, withLists };
+}
+
+return Object.freeze({ FRIEND_WATCH_HISTORY_SCHEMA, friendWatchHistoryFile, importFriendWatch47 });
+})();
+localModules["extension/watch-panel.js"] = (() => {
+const { friendWatchHistoryFile } = localModules["extension/watch/import-47.js"];
+// The in-page Watch tab: one-line status, the latest changes, who is
+// watched, and Check now. In the extension it hands the full feed, log and
+// settings to the dashboard; in the Tampermonkey lite mode it is the whole UI.
+
+
+const FEED_LIMIT = 8;
+const MATCH_LIMIT = 8;
 
 function ago(at, now = Date.now()) {
   if (!at) return '';
   const ms = Math.max(0, now - at);
   if (ms < 60_000) return 'just now';
-  if (ms < 60 * 60_000) return `${Math.round(ms / 60_000)} min ago`;
-  if (ms < 24 * 60 * 60_000) return `${Math.round(ms / (60 * 60_000))} h ago`;
-  return clock(at);
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min ago`;
+  if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)} h ago`;
+  try { return new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric' }); } catch { return ''; }
 }
 
-function dayLabel(at, now) {
-  const day = value => { const date = new Date(value); return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`; };
-  if (day(at) === day(now)) return 'Today';
-  if (day(at) === day(now - 24 * 60 * 60_000)) return 'Yesterday';
-  try { return new Date(at).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }
-  catch { return ''; }
+function personLine(person, now = Date.now()) {
+  const status = person.status || {};
+  if (status.error) return `${status.error.text} Retrying soon.`;
+  if (status.reading) return `Reading a long list in steps to spare requests (pass ${status.reading.pass}, ${status.reading.seen} accounts so far).`;
+  const notShown = ['followers', 'following'].filter((list) => status[list]?.reason === 'not-shown');
+  if (notShown.length === 2) return 'Instagram doesn\'t show you their lists (a private account you don\'t follow, for example).';
+  const reads = ['followers', 'following'].filter((list) => !notShown.includes(list)).map((list) => status[list]).filter(Boolean);
+  if (!reads.length) return 'Waiting for the first read.';
+  const latest = Math.max(...reads.map((read) => read.at));
+  const counts = ['followers', 'following'].map((list) => (status[list] ? `${status[list].count} ${list}` : null)).filter(Boolean).join(' · ');
+  const partial = reads.some((read) => !read.whole) ? ' · partial read (Instagram held some accounts back)' : '';
+  const hidden = reads.reduce((sum, read) => sum + (read.hidden || 0), 0);
+  return `${counts} · read ${ago(latest, now)}${partial}${hidden ? ` · ${hidden} hidden by Instagram` : ''}`;
 }
 
-const intervalLabel = minutes => (minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hour${minutes === 60 ? '' : 's'}`);
+// The maybe tag already says "maybe"; links go inline on each @username.
+function eventParts(event) {
+  const text = event.status === 'maybe' ? String(event.text || '').replace(/^Maybe:\s*/, '') : String(event.text || '');
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(/@([a-z0-9._]{1,30})/g)) {
+    if (match.index > last) parts.push({ text: text.slice(last, match.index) });
+    parts.push({ username: match[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
 
-function statusLine(snapshot, now = Date.now()) {
-  if (!snapshot?.available) return 'Open Instagram while signed in to use Friend Watch.';
-  if (snapshot.running) return snapshot.progress || 'Checking…';
-  const state = snapshot.state;
-  const last = state.lastResult?.at ? `Last check ${ago(state.lastResult.at, now)}: ${state.lastResult.detail}` : 'Not checked yet.';
-  if (!state.enabled) return `Automatic checks are off. ${last}`;
-  const decision = snapshot.decision;
-  if (decision?.reason === 'cooldown') return `Instagram asked for a pause. Next check in ${duration(decision.waitMs)}. ${last}`;
-  if (decision?.due) return `A check is due and starts shortly. ${last}`;
-  return `Next check in ${duration(state.nextRunAt - now)}. ${last}`;
+function visibleEvents(events) {
+  return events.filter((event) => event.status !== 'dropped').slice().reverse();
 }
 
 const STYLE = `
-.fw{display:grid;gap:12px;min-width:0}
-.fw .card{margin:0}
-.fw h2,.fw h3{margin:0}
-.fw h2{font-size:17px}.fw h3{font-size:14px}
-.fw-hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-.fw-pill{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 10px;border-radius:999px;font-size:11px;font-weight:750;border:1px solid var(--insta-toolbox-line);color:var(--insta-toolbox-text-muted)}
-.fw-pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;opacity:.55}
-.fw-pill[data-state="on"]{color:var(--insta-toolbox-success);border-color:currentColor}
-.fw-pill[data-state="on"]::before{opacity:1}
-.fw-pill[data-state="busy"]{color:var(--insta-toolbox-accent);border-color:currentColor}
-.fw-pill[data-state="busy"]::before{opacity:1;animation:fw-pulse 1s ease-in-out infinite}
-@keyframes fw-pulse{50%{opacity:.25}}
-.fw-status{margin:6px 0 0;color:var(--insta-toolbox-text-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
-.fw-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.fw-actions .button{flex:1 1 120px}
-.fw-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
-.fw-toggle{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 10px;border:1px solid var(--insta-toolbox-line);border-radius:9px;font-size:12px;font-weight:650}
-.fw-toggle input{width:18px;height:18px;margin:0;accent-color:var(--insta-toolbox-accent)}
-.fw-interval{display:grid;gap:4px;font-size:11px;color:var(--insta-toolbox-text-muted)}
-.fw-interval select{min-height:44px}
-.fw-settings .fw-toggle:first-child{grid-column:1/-1}
-.fw-people,.fw-feed,.fw-suggest{list-style:none;margin:8px 0 0;padding:0}
-.fw-person{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center;padding:9px 0;border-top:1px solid var(--insta-toolbox-line)}
-.fw-person:first-child{border-top:0}
-.fw-name{display:flex;align-items:center;gap:6px;min-width:0;font-weight:700;font-size:13px}
-.fw-name a{color:inherit;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fw-name a:hover,.fw-name a:focus-visible{text-decoration:underline}
-.fw-tag{flex:0 0 auto;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--insta-toolbox-accent) 16%,transparent);color:var(--insta-toolbox-text);font-size:10px;font-weight:750}
-.fw-counts{grid-column:1;color:var(--insta-toolbox-text-muted);font-size:11px;line-height:1.4}
-.fw-person .button{grid-row:1/span 2;grid-column:2;min-height:44px;padding:4px 10px;font-size:12px}
-.fw-add{margin-top:10px}
-.fw-add label{display:block;margin-bottom:6px;color:var(--insta-toolbox-text-muted);font-size:12px}
-.fw-add-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
-.fw-add-row input{min-height:44px;min-width:0}
-.fw-suggest{display:flex;flex-wrap:wrap;gap:6px}
-.fw-suggest button{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:4px 10px;border:1px solid var(--insta-toolbox-line);border-radius:999px;background:transparent;color:inherit;font-size:12px;font-weight:650}
-.fw-suggest button small{color:var(--insta-toolbox-text-muted);font-weight:500}
-.fw-suggest button:hover{border-color:var(--insta-toolbox-accent)}
-.fw-note{margin:8px 0 0;color:var(--insta-toolbox-text-muted);font-size:11px;line-height:1.45}
-.fw-feed-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.fw-filters{display:flex;gap:4px}
-.fw-filters button{min-height:44px;min-width:44px;padding:2px 12px;border:1px solid var(--insta-toolbox-line);border-radius:999px;background:transparent;color:var(--insta-toolbox-text-muted);font-size:11px;font-weight:700}
-.fw-filters button[aria-pressed="true"]{background:var(--insta-toolbox-text);border-color:var(--insta-toolbox-text);color:var(--insta-toolbox-bg)}
-.fw-day{padding:10px 0 2px;color:var(--insta-toolbox-text-muted);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
-.fw-event{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;align-items:start;padding:7px 6px;border-radius:8px;font-size:12px}
-.fw-event.is-new{background:color-mix(in srgb,var(--insta-toolbox-accent) 11%,transparent)}
-.fw-event a{color:inherit;font-weight:700;text-decoration:none}
-.fw-event a:hover,.fw-event a:focus-visible{text-decoration:underline}
-.fw-icon{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:12px;font-weight:800;background:color-mix(in srgb,var(--insta-toolbox-success) 20%,transparent);color:var(--insta-toolbox-success)}
-.fw-icon[data-kind="unfollow"]{background:color-mix(in srgb,var(--insta-toolbox-danger) 18%,transparent);color:var(--insta-toolbox-danger)}
-.fw-icon[data-kind="rename"]{background:color-mix(in srgb,var(--insta-toolbox-text) 12%,transparent);color:var(--insta-toolbox-text)}
-.fw-event small{display:block;margin-top:2px;color:var(--insta-toolbox-text-muted);font-size:11px}
-.fw-new{color:var(--insta-toolbox-accent);font-weight:800}
-.fw-empty{margin:10px 0 0;color:var(--insta-toolbox-text-muted);font-size:12px}
-.fw-feed-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.fw-feed-actions .button{flex:1 1 120px;min-height:44px}
-.fw details summary{min-height:44px;display:flex;align-items:center;font-weight:700;font-size:12px}
-@container (max-width:340px){.fw-settings{grid-template-columns:1fr}}
-@media (prefers-reduced-motion:reduce){.fw-pill[data-state="busy"]::before{animation:none}}
+.wt{display:grid;gap:12px;min-width:0}
+.wt .card{margin:0}
+.wt h2,.wt h3{margin:0}
+.wt h2{font-size:17px}.wt h3{font-size:14px}
+.wt-status{margin:6px 0 0;color:var(--insta-toolbox-text-muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.wt-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.wt-actions .button{flex:1 1 120px;min-height:44px}
+.wt-note{margin:8px 0 0;color:var(--insta-toolbox-text-muted);font-size:11px;line-height:1.45}
+.wt-list{list-style:none;margin:8px 0 0;padding:0}
+.wt-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center;padding:9px 0;border-top:1px solid var(--insta-toolbox-line);font-size:12px;line-height:1.4}
+.wt-item:first-child{border-top:0}
+.wt-item[data-unseen="true"] .wt-text{font-weight:750}
+.wt-text{min-width:0;overflow-wrap:anywhere}
+.wt-text a{color:inherit}
+.wt-meta{grid-column:1;color:var(--insta-toolbox-text-muted);font-size:11px}
+.wt-chip{display:inline-block;margin-right:6px;padding:1px 7px;border-radius:999px;border:1px solid currentColor;color:var(--insta-toolbox-accent);font-size:10px;font-weight:750}
+.wt-quote{grid-column:1/-1;margin:4px 0 0;padding:6px 8px;border:1px solid var(--insta-toolbox-line);border-radius:8px;color:var(--insta-toolbox-text-muted);overflow-wrap:anywhere}
+.wt-item .button{grid-row:1/span 2;grid-column:2;min-height:44px;padding:4px 10px;font-size:12px}
+.wt-add{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:10px}
+.wt-add input{min-height:44px;min-width:0}
+.wt-matches{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}
+.wt-matches button{min-height:44px;padding:4px 10px;border:1px solid var(--insta-toolbox-line);border-radius:999px;background:transparent;color:inherit;font-size:12px;font-weight:650}
+.wt-matches button:hover,.wt-matches button:focus-visible{border-color:var(--insta-toolbox-accent)}
 `;
 
-function mountFriendWatchPanel({
-  container,
-  document: doc = globalThis.document,
-  watch,
-  onStatus = () => {},
-  onDownload = () => {},
-  onUnseen = () => {},
-  notificationPermission = () => 'unsupported',
-  requestNotificationPermission = async () => 'unsupported',
-  now = Date.now,
-} = {}) {
-  if (!container || !watch) throw new Error('friend-watch-panel-unavailable');
-  const create = (tag, text, className) => {
-    const node = doc.createElement(tag);
+// In Tampermonkey, Watch lives in the Insta Toolbox app: it checks around the
+// clock from the tray, which a browser tab cannot do. This card says so.
+const APP_RELEASES_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/releases/latest';
+const WATCH_GUIDE_URL = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/WATCH.md';
+
+// history47, in Tampermonkey: read() returns the Friend Watch 4.6/4.7 states
+// still saved there, save(name, payload) downloads a JSON file.
+function historyFileName(at = Date.now()) {
+  return `insta-toolbox-friend-watch-history-${new Date(at).toISOString().slice(0, 10)}.json`;
+}
+
+function mountWatchAppCard({ container, document, history47 = null, onStatus = () => {}, now = () => Date.now() }) {
+  if (!container) throw new Error('mountWatchAppCard needs a container');
+  const create = (tag, text = '', className = '') => {
+    const node = document.createElement(tag);
     if (text) node.textContent = text;
     if (className) node.className = className;
     return node;
   };
-  const button = (text, className = 'button quiet') => { const node = create('button', text, className); node.type = 'button'; return node; };
-  const role = (node, value) => { node.dataset.role = value; return node; };
+  const link = (text, href, className) => {
+    const node = create('a', text, className);
+    node.href = href;
+    node.target = '_blank';
+    node.rel = 'noopener noreferrer';
+    return node;
+  };
+  const root = create('div', '', 'wt');
+  const style = create('style', STYLE);
+  const card = create('section', '', 'card');
+  const title = create('h2', 'Watch runs in the Insta Toolbox app');
+  const lead = create('p', 'Watch keeps an eye on Instagram around the clock, so it lives in the desktop app, which runs quietly in the tray even when your browser is closed.', 'wt-status');
+  const list = create('ul', '', 'wt-list');
+  for (const line of [
+    'Who follows and unfollows you, and what the people you pick do',
+    'DMs someone unsends, with the text kept',
+    'Stories deleted early and posts removed',
+    'Live Like Me with daily limits and a full log',
+  ]) list.append(create('li', line, 'wt-item'));
+  const actions = create('div', '', 'wt-actions');
+  const get = link('Get the app (Windows and macOS)', APP_RELEASES_URL, 'button primary');
+  get.dataset.role = 'watch-get-app';
+  actions.append(get, link('How Watch works', WATCH_GUIDE_URL, 'button quiet'));
+  const note = create('p', 'Mutual Checker, Presence and DM Unsend stay right here in Tampermonkey.', 'wt-note');
+  card.append(title, lead, list, actions, note);
+  root.append(style, card);
+  container.replaceChildren(root);
+
+  // Friend Watch 4.6/4.7 kept its history in Tampermonkey. Offer it as a file
+  // the app's Watch setup imports, but only when there is something to save.
+  let disposed = false;
+  const history = create('section', '', 'card');
+  history.dataset.role = 'watch-history-47';
+  history.hidden = true;
+  const historyTitle = create('h3', 'Bring your Friend Watch history');
+  const historyText = create('p', '', 'wt-status');
+  const historySteps = create('p', 'In the app, choose Import from 4.7 during Watch setup (or later under Settings) and pick this file.', 'wt-note');
+  const save = create('button', 'Download Friend Watch history', 'button quiet');
+  save.type = 'button';
+  save.dataset.role = 'watch-download-47';
+  const historyActions = create('div', '', 'wt-actions');
+  historyActions.append(save);
+  history.append(historyTitle, historyText, historyActions, historySteps);
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const fresh = await history47.read();
+      const file = friendWatchHistoryFile(fresh, { at: now() });
+      if (!file.accounts.length) throw new Error('There is no Friend Watch history left to download.');
+      history47.save(historyFileName(now()), file);
+      onStatus('Friend Watch history saved to your downloads.');
+    } catch (error) {
+      onStatus(String(error?.message || error));
+    } finally {
+      save.disabled = false;
+    }
+  });
+  if (history47 && typeof history47.read === 'function' && typeof history47.save === 'function') {
+    root.append(history);
+    Promise.resolve().then(() => history47.read()).then((found) => {
+      if (disposed) return;
+      const states = friendWatchHistoryFile(found, { at: now() }).accounts;
+      if (!states.length) return;
+      const people = states.reduce((sum, state) => sum + state.watch.length, 0);
+      const changes = states.reduce((sum, state) => sum + state.events.length, 0);
+      const accounts = states.map((state) => `@${state.owner.username}`).join(', ');
+      historyText.textContent = `Friend Watch saved ${changes} change${changes === 1 ? '' : 's'} and ${people} watched `
+        + `${people === 1 ? 'person' : 'people'} for ${accounts} in Tampermonkey. Save them as a file to carry them into the app.`;
+      history.hidden = false;
+    }, () => {});
+  }
+  return Object.freeze({ render() {}, shown() {}, hidden() {}, snapshot: () => null, dispose() { disposed = true; } });
+}
+
+function mountWatchPanel({ container, document, bridge, onStatus = () => {}, onUnseen = () => {}, now = () => Date.now() }) {
+  if (!container || !bridge) throw new Error('mountWatchPanel needs a container and a bridge');
+  const create = (tag, text = '', className = '') => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+  const button = (text, className = 'button quiet') => {
+    const node = create('button', text, className);
+    node.type = 'button';
+    return node;
+  };
   const profileLink = (username) => {
     const link = create('a', `@${username}`);
-    link.href = `https://www.instagram.com/${username}/`;
+    link.href = `https://www.instagram.com/${encodeURIComponent(username)}/`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
     return link;
   };
 
-  const root = create('section', null, 'fw');
-  root.setAttribute('aria-labelledby', 'insta-toolbox-friend-watch-title');
+  const root = create('div', '', 'wt');
   const style = create('style', STYLE);
+  const hero = create('section', '', 'card');
+  const title = create('h2', 'Watch');
+  const statusLine = create('p', 'Loading…', 'wt-status');
+  statusLine.dataset.role = 'watch-status';
+  const actions = create('div', '', 'wt-actions');
+  const start = button('Start watching', 'button primary');
+  start.dataset.role = 'watch-start';
+  const check = button('Check now', 'button primary');
+  check.dataset.role = 'watch-check';
+  const dashboard = button('Open dashboard');
+  dashboard.dataset.role = 'watch-dashboard';
+  actions.append(start, check, dashboard);
+  const liteNote = create('p', 'Watch is running in this tab, so it checks only while Instagram is open. '
+    + 'The Insta Toolbox extension checks in the background with no tab open, and also catches unsent DMs.', 'wt-note');
+  liteNote.dataset.role = 'watch-lite-note';
+  const getExtension = create('a', 'How to add the extension');
+  getExtension.href = 'https://github.com/slaveofsolace/Insta-Toolbox/blob/main/docs/INSTALLATION.md#insta-toolbox-app';
+  getExtension.target = '_blank';
+  getExtension.rel = 'noopener noreferrer';
+  liteNote.append(document.createTextNode(' '), getExtension);
+  statusLine.hidden = true;
+  hero.append(title, statusLine, actions, liteNote);
 
-  // Hero: what it is doing now, and the one button that matters.
-  const hero = create('div', null, 'card fw-hero');
-  const heroTop = create('div', null, 'fw-hero-top');
-  const heroCopy = create('div');
-  const title = create('h2', 'Friend Watch'); title.id = 'insta-toolbox-friend-watch-title';
-  // The toolbox keeps exactly one live region; actions announce through onStatus.
-  const status = role(create('p', '', 'fw-status'), 'friend-watch-status');
-  heroCopy.append(title, status);
-  const pill = role(create('span', 'Off', 'fw-pill'), 'friend-watch-pill');
-  heroTop.append(heroCopy, pill);
-  const actions = create('div', null, 'fw-actions');
-  const startWatching = role(button('Start watching', 'button primary big'), 'friend-watch-start');
-  const check = role(button('Check now', 'button'), 'friend-watch-check');
-  const stop = role(button('Stop check', 'button danger'), 'friend-watch-stop'); stop.hidden = true;
-  actions.append(startWatching, check, stop);
-  const settings = create('div', null, 'fw-settings');
-  const toggle = (text, dataRole) => {
-    const label = create('label', null, 'fw-toggle');
-    const input = create('input'); input.type = 'checkbox'; input.dataset.role = dataRole;
-    label.append(input, doc.createTextNode(text));
-    return { label, input };
-  };
-  const auto = toggle('Check automatically', 'friend-watch-enabled');
-  const intervalField = create('label', null, 'fw-interval');
-  intervalField.append(doc.createTextNode('Check every'));
-  const interval = role(create('select'), 'friend-watch-interval');
-  interval.id = 'insta-toolbox-friend-watch-interval';
-  for (const minutes of INTERVAL_CHOICES_MINUTES) {
-    const option = create('option', intervalLabel(minutes)); option.value = String(minutes); interval.append(option);
-  }
-  intervalField.append(interval);
-  const notify = toggle('Desktop alerts', 'friend-watch-notify');
-  settings.append(auto.label, intervalField, notify.label);
-  hero.append(heroTop, actions, settings);
+  const feedCard = create('section', '', 'card');
+  const feedHead = create('h3', 'Latest changes');
+  const feed = create('ul', '', 'wt-list');
+  feed.dataset.role = 'watch-feed';
+  const feedActions = create('div', '', 'wt-actions');
+  const seen = button('Mark all seen');
+  seen.dataset.role = 'watch-seen';
+  feedActions.append(seen);
+  feedCard.append(feedHead, feed, feedActions);
 
-  // People: you first, then friends, each with what the last read found.
-  const peopleCard = create('div', null, 'card');
-  const peopleTitle = create('h3', 'Watching');
-  const people = role(create('ul', null, 'fw-people'), 'friend-watch-list');
-  const add = create('div', null, 'fw-add');
-  const addLabel = create('label', 'Add a friend');
-  const addRow = create('div', null, 'fw-add-row');
-  const addInput = role(create('input'), 'friend-watch-add-input');
-  addInput.type = 'text'; addInput.autocomplete = 'off'; addInput.spellcheck = false;
-  addInput.placeholder = 'Search your followers and following';
-  addInput.id = 'insta-toolbox-friend-watch-add'; addLabel.htmlFor = addInput.id;
-  const addButton = role(button('Add'), 'friend-watch-add');
-  addRow.append(addInput, addButton);
-  const suggestions = role(create('ul', null, 'fw-suggest'), 'friend-watch-suggestions');
-  const addNote = create('p', `Watch up to ${MAX_WATCHED_FRIENDS} people from your Followers or Following and see who they follow and who follows them.`, 'fw-note');
-  add.append(addLabel, addRow, suggestions, addNote);
-  peopleCard.append(peopleTitle, people, add);
+  const peopleCard = create('section', '', 'card');
+  const peopleHead = create('h3', 'Watching');
+  const people = create('ul', '', 'wt-list');
+  people.dataset.role = 'watch-people';
+  const add = create('div', '', 'wt-add');
+  const addLabel = create('label', 'Add someone from your followers or following');
+  const addInput = create('input');
+  addInput.type = 'search';
+  addInput.autocomplete = 'off';
+  addInput.placeholder = 'Search by username';
+  addInput.dataset.role = 'watch-add-input';
+  addInput.id = 'insta-toolbox-watch-add';
+  addLabel.htmlFor = addInput.id;
+  const matches = create('ul', '', 'wt-matches');
+  matches.dataset.role = 'watch-matches';
+  const limitNote = create('p', '', 'wt-note');
+  add.append(addLabel, addInput, matches, limitNote);
+  peopleCard.append(peopleHead, people, add);
 
-  // Changes feed.
-  const feedCard = create('div', null, 'card');
-  const feedHead = create('div', null, 'fw-feed-head');
-  const feedTitle = create('h3', 'Changes');
-  const filters = create('div', null, 'fw-filters');
-  filters.setAttribute('role', 'group');
-  filters.setAttribute('aria-label', 'Show changes');
-  const filterButtons = new Map();
-  for (const [value, text] of [['all', 'All'], ['you', 'You'], ['friends', 'Friends']]) {
-    const chip = button(text, ''); chip.dataset.filter = value;
-    filterButtons.set(value, chip); filters.append(chip);
-  }
-  feedHead.append(feedTitle, filters);
-  const empty = create('p', 'No changes yet. The first check saves a starting point; follows and unfollows show up here after that.', 'fw-empty');
-  const feed = role(create('ul', null, 'fw-feed'), 'friend-watch-feed');
-  const feedActions = create('div', null, 'fw-feed-actions');
-  const seen = role(button('Mark all seen'), 'friend-watch-seen');
-  const download = role(button('Download changes'), 'friend-watch-download');
-  feedActions.append(seen, download);
-  feedCard.append(feedHead, empty, feed, feedActions);
-
-  const station = create('details', null, 'card');
-  station.append(create('summary', 'Run it 24/7 for free'));
-  for (const text of [
-    'Friend Watch is your own browser acting as the server, so your Instagram sign-in never leaves your devices.',
-    'Use any computer that stays on: a desktop, an old laptop with its lid open and sleep turned off, or a mini PC.',
-    'Keep one Instagram tab open with this toolbox installed. Only one tab runs checks; the others wait.',
-    'In Chrome, open Settings, Performance and add instagram.com to "Always keep these sites active" so the tab is not put to sleep.',
-    'If the computer sleeps, the next check runs as soon as the tab wakes up. Rate-limit pauses from Instagram are always respected.',
-  ]) station.append(create('p', text, 'fw-note'));
-  const privacy = create('p', 'Checks read Instagram\'s live lists in this browser while an Instagram tab is open; nothing leaves this device. Unfollows are confirmed by a second read before they are shown.', 'fw-note');
-
-  root.append(style, hero, peopleCard, feedCard, station, privacy);
+  root.append(style, hero, feedCard, peopleCard);
   container.replaceChildren(root);
 
-  let filter = 'all';
-  let highlighted = new Set();
+  let snapshot = null;
   let visible = false;
-  let lastUnseen = -1;
+  let disposed = false;
+  let rendering = null;
 
-  const act = async (operation, success) => {
-    try { await operation(); if (success) onStatus(success); }
-    catch (error) { onStatus(String(error?.message || 'Friend Watch could not do that.')); }
-  };
-
-  function countsLine(state, subjectId) {
-    const part = (list) => {
-      const entry = state.stats?.[`${subjectId}:${list}`];
-      if (!entry) return null;
-      return `${entry.whole ? '' : 'at least '}${entry.count.toLocaleString()} ${list}`;
-    };
-    const lines = [part('followers'), part('following')].filter(Boolean);
-    if (!lines.length) return 'Not read yet';
-    const at = Math.max(...['followers', 'following'].map(list => state.stats?.[`${subjectId}:${list}`]?.at || 0));
-    const hidden = ['followers', 'following'].some(list => /withheld/.test(state.stats?.[`${subjectId}:${list}`]?.reason || ''));
-    return `${lines.join(' · ')}${at ? ` · ${ago(at, now())}` : ''}${hidden ? ' · Instagram hides some accounts' : ''}`;
+  async function act(task, done = '') {
+    try {
+      await task();
+      if (done) onStatus(done);
+    } catch (error) {
+      onStatus(String(error?.message || error));
+    }
+    await render();
   }
 
-  function renderPeople(snapshot) {
-    const state = snapshot.state;
-    const rows = [];
-    if (state?.owner) {
-      const row = create('li', null, 'fw-person');
-      const nameLine = create('div', null, 'fw-name');
-      nameLine.append(profileLink(state.owner.username), create('span', 'You', 'fw-tag'));
-      row.append(nameLine, create('div', countsLine(state, state.owner.id), 'fw-counts'));
-      rows.push(row);
+  function drawFeed() {
+    const items = visibleEvents(snapshot.events).slice(0, FEED_LIMIT);
+    if (!items.length) {
+      feed.replaceChildren(create('li', 'No changes yet. Watch compares each new read with the last one.', 'wt-note'));
+      return;
     }
-    for (const entry of state?.watch || []) {
-      const row = create('li', null, 'fw-person');
-      const nameLine = create('div', null, 'fw-name');
-      nameLine.append(profileLink(entry.username));
-      const remove = button('Remove');
-      remove.setAttribute('aria-label', `Stop watching @${entry.username}`);
-      remove.disabled = snapshot.running;
-      remove.addEventListener('click', () => act(() => watch.removeWatch(entry.instagramId), `Stopped watching @${entry.username}.`));
-      row.append(nameLine, remove, create('div', countsLine(state, entry.instagramId), 'fw-counts'));
-      rows.push(row);
-    }
-    if (!rows.length) {
-      const row = create('li', null, 'fw-person');
-      row.append(create('div', 'Your own account is always watched. Start watching to read your lists.', 'fw-counts'));
-      rows.push(row);
-    }
-    people.replaceChildren(...rows);
-  }
-
-  function renderSuggestions(snapshot) {
-    const state = snapshot.state;
-    const full = !state || state.watch.length >= MAX_WATCHED_FRIENDS;
-    const list = full || !snapshot.available ? [] : watch.suggestions?.(addInput.value, SUGGESTION_LIMIT) || [];
-    suggestions.replaceChildren(...list.map((entry) => {
-      const item = create('li');
-      const chip = button('', '');
-      chip.append(doc.createTextNode(`@${entry.username}`),
-        create('small', entry.follower && entry.following ? 'mutual' : entry.follower ? 'follows you' : 'you follow'));
-      chip.setAttribute('aria-label', `Watch @${entry.username}`);
-      chip.disabled = snapshot.running;
-      chip.addEventListener('click', () => addFriend(entry.username));
-      item.append(chip);
+    feed.replaceChildren(...items.map((event) => {
+      const item = create('li', '', 'wt-item');
+      item.dataset.unseen = String(!event.seen);
+      const text = create('span', '', 'wt-text');
+      if (event.status === 'maybe') text.append(create('span', 'maybe', 'wt-chip'));
+      for (const part of eventParts(event)) text.append(part.username ? profileLink(part.username) : document.createTextNode(part.text));
+      const meta = create('span', ago(event.at, now()), 'wt-meta');
+      item.append(text, meta);
+      if (event.type === 'dm' && typeof event.message?.text === 'string' && event.message.text) {
+        item.append(create('blockquote', event.message.text, 'wt-quote'));
+      }
       return item;
     }));
-    suggestions.hidden = list.length === 0;
   }
 
-  function eventRow(event, ownerId) {
-    const row = create('li', null, `fw-event${highlighted.has(event.id) || !event.seen ? ' is-new' : ''}`);
-    const icon = create('span', event.kind === 'follow' ? '+' : event.kind === 'unfollow' ? '−' : '↻', 'fw-icon');
-    icon.dataset.kind = event.kind;
-    icon.setAttribute('aria-hidden', 'true');
-    const body = create('div');
-    const line = create('span');
-    if (!event.seen) line.append(create('strong', 'New · ', 'fw-new'));
-    const who = (party, self, capital) => (party.id && party.id === ownerId
-      ? doc.createTextNode(capital ? 'You' : 'you')
-      : party.username ? profileLink(party.username) : doc.createTextNode('an account'));
-    if (event.kind === 'rename') {
-      line.append(event.from.username ? profileLink(event.from.username) : doc.createTextNode('an account'),
-        doc.createTextNode(' is now '), event.to.username ? profileLink(event.to.username) : doc.createTextNode('an account'));
-    } else {
-      const self = event.from.id === ownerId;
-      const verb = event.kind === 'follow' ? ' followed ' : self ? ' no longer follow ' : ' no longer follows ';
-      line.append(who(event.from, true, true), doc.createTextNode(verb), who(event.to, false, false));
-    }
-    const meta = [event.note, timeOfDay(event.at)].filter(Boolean).join(' · ');
-    body.append(line, create('small', meta));
-    if (event.kind === 'unfollow') row.title = 'Missing on two whole reads in a row. The account may also have been deactivated, restricted, or blocked.';
-    row.append(icon, body);
-    return row;
-  }
-
-  function renderFeed(snapshot) {
-    const state = snapshot.state;
-    const ownerId = state?.owner?.id || '';
-    const events = [...(state?.events || [])].reverse()
-      .filter(event => filter === 'all' || (filter === 'you' ? event.scope === 'you' : event.scope !== 'you'))
-      .slice(0, FEED_LIMIT);
-    const rows = [];
-    let lastDay = '';
-    for (const event of events) {
-      const label = dayLabel(event.at, now());
-      if (label !== lastDay) { rows.push(create('li', label, 'fw-day')); lastDay = label; }
-      rows.push(eventRow(event, ownerId));
-    }
-    feed.replaceChildren(...rows);
-    empty.hidden = events.length > 0;
-    if (!events.length && (state?.events || []).length) empty.textContent = 'No changes match this filter.';
-    else empty.textContent = 'No changes yet. The first check saves a starting point; follows and unfollows show up here after that.';
-    for (const [value, chip] of filterButtons) chip.setAttribute('aria-pressed', String(value === filter));
-  }
-
-  function render(snapshot = watch.snapshot()) {
-    const state = snapshot.state;
-    status.textContent = statusLine(snapshot, now());
-    const disabled = !snapshot.available;
-    for (const control of [auto.input, interval, notify.input, addInput, addButton, check, seen, download, startWatching]) control.disabled = disabled;
-    pill.textContent = snapshot.running ? 'Checking' : state?.enabled ? 'On' : 'Off';
-    pill.dataset.state = snapshot.running ? 'busy' : state?.enabled ? 'on' : 'off';
-    check.hidden = snapshot.running; stop.hidden = !snapshot.running;
-    startWatching.hidden = snapshot.running || !snapshot.available || state?.enabled === true;
-    check.className = startWatching.hidden ? 'button primary big' : 'button quiet';
-    check.textContent = state?.lastRunAt || state?.enabled ? 'Check now' : 'Check once';
-    // While it is off, Start watching is the one way to turn it on; the
-    // switch appears once it is on, to turn it off again.
-    auto.label.hidden = !state?.enabled;
-    if (state) {
-      auto.input.checked = state.enabled;
-      interval.value = String(state.intervalMinutes);
-      notify.input.checked = state.notify && notificationPermission() === 'granted';
-      addButton.disabled = disabled || snapshot.running || state.watch.length >= MAX_WATCHED_FRIENDS;
-      addInput.disabled = disabled || state.watch.length >= MAX_WATCHED_FRIENDS;
-      addLabel.textContent = state.watch.length >= MAX_WATCHED_FRIENDS ? `Watching the maximum of ${MAX_WATCHED_FRIENDS} friends` : 'Add a friend';
-    }
-    renderPeople(snapshot);
-    renderSuggestions(snapshot);
-    renderFeed(snapshot);
-    seen.disabled = disabled || snapshot.unseen === 0;
-    if (snapshot.unseen !== lastUnseen) { lastUnseen = snapshot.unseen; try { onUnseen(snapshot.unseen); } catch { /* badge only */ } }
-    if (visible && snapshot.unseen > 0 && !snapshot.running) markVisibleSeen(snapshot);
-  }
-
-  // Changes count as seen once the tab shows them; they stay highlighted
-  // until the tab is left so nothing disappears while it is being read.
-  function markVisibleSeen(snapshot) {
-    for (const event of snapshot.state?.events || []) if (!event.seen) highlighted.add(event.id);
-    void watch.markSeen().catch(() => {});
-  }
-
-  async function addFriend(raw) {
-    const handle = String(raw || '').trim().replace(/^@/, '').toLowerCase();
-    if (!handle) { onStatus('Type a username or pick someone below.'); return; }
-    await act(async () => {
-      onStatus(`Adding @${handle}…`);
-      await watch.addWatch(handle);
-      addInput.value = '';
-      render();
-      onStatus(watch.snapshot().state?.enabled
-        ? `Watching @${handle}. Their first check saves a starting point; changes show up after that.`
-        : `Watching @${handle}. Turn on Check automatically to get alerts.`);
-    });
-  }
-
-  auto.input.addEventListener('change', () => act(() => watch.setEnabled(auto.input.checked),
-    auto.input.checked ? 'Friend Watch is on and checks while Instagram is open.' : 'Automatic Friend Watch checks are off.'));
-  interval.addEventListener('change', () => act(() => watch.setInterval(Number(interval.value)),
-    `Friend Watch checks every ${intervalLabel(Number(interval.value))}.`));
-  notify.input.addEventListener('change', () => act(async () => {
-    if (notify.input.checked && notificationPermission() !== 'granted') {
-      const result = await requestNotificationPermission();
-      if (result !== 'granted') {
-        notify.input.checked = false;
-        throw new Error('Notifications are blocked for instagram.com. Allow them in the browser site settings, then try again.');
+  function drawPeople() {
+    people.replaceChildren(...snapshot.people.map((person) => {
+      const item = create('li', '', 'wt-item');
+      const name = create('span', '', 'wt-text');
+      if (person.isOwner) name.append(document.createTextNode('You · '));
+      name.append(profileLink(person.username));
+      item.append(name, create('span', personLine(person, now()), 'wt-meta'));
+      if (!person.isOwner) {
+        const remove = button('Remove');
+        remove.setAttribute('aria-label', `Stop watching @${person.username}`);
+        remove.addEventListener('click', () => act(() => bridge.command('removePerson', { id: person.id }), `Stopped watching @${person.username}.`));
+        item.append(remove);
       }
-    }
-    await watch.setNotify(notify.input.checked);
-  }));
-  addButton.addEventListener('click', () => addFriend(addInput.value));
-  addInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void addFriend(addInput.value); } });
-  addInput.addEventListener('input', () => renderSuggestions(watch.snapshot()));
-  const runCheck = async () => {
-    const result = await watch.checkNow();
-    if (!result?.ran) {
-      const reasons = { busy: 'Another toolbox task is running. Try again when it finishes.', cooldown: 'Instagram asked for a pause; Friend Watch will try again after it.',
-        locked: 'Another Instagram tab is already running Friend Watch.', running: 'A check is already running.',
-        'account-unverified': 'Open Instagram while signed in first.' };
-      throw new Error(reasons[result?.reason] || 'Friend Watch did not start.');
-    }
-    const found = result.events?.length || 0;
-    onStatus(result.status === 'complete'
-      ? found ? `${found} change${found === 1 ? '' : 's'} found.` : 'Checked. No changes since the last check.'
-      : watch.snapshot().state?.lastResult?.detail || 'Friend Watch stopped.');
-  };
-  check.addEventListener('click', () => act(runCheck));
-  startWatching.addEventListener('click', () => act(async () => {
-    await watch.setEnabled(true);
-    onStatus('Friend Watch is on. The first check is reading your lists now.');
-  }));
-  stop.addEventListener('click', () => { watch.stop(); onStatus('Stopping Friend Watch. Lists finished before Stop are kept; the rest wait for the next check.'); });
-  seen.addEventListener('click', () => act(() => watch.markSeen()));
-  download.addEventListener('click', () => act(() => onDownload(watch.snapshot())));
-  for (const [value, chip] of filterButtons) chip.addEventListener('click', () => { filter = value; renderFeed(watch.snapshot()); });
+      return item;
+    }));
+    const settings = snapshot.meta.settings;
+    const friends = snapshot.meta.people.length;
+    const full = !settings.uncapped && friends >= settings.friendLimit;
+    addInput.disabled = full || !snapshot.meta.owner;
+    limitNote.textContent = !snapshot.meta.owner
+      ? 'Your followers and following appear here after the first check.'
+      : full ? `Watching ${friends} of ${settings.friendLimit}. Remove someone to add another.` : `Watching ${friends} of ${settings.uncapped ? 'unlimited' : settings.friendLimit}.`;
+    drawMatches();
+  }
 
-  const unsubscribe = watch.subscribe(render);
-  render();
-  const refresh = setInterval(() => render(), 30_000);
+  function drawMatches() {
+    const term = addInput.value.trim().replace(/^@/, '').toLowerCase();
+    if (!term || !snapshot) { matches.replaceChildren(); return; }
+    const watched = new Set(snapshot.people.map((person) => person.id));
+    const found = snapshot.directory.filter((entry) => !watched.has(entry.id) && entry.username.includes(term)).slice(0, MATCH_LIMIT);
+    matches.replaceChildren(...found.map((entry) => {
+      const item = create('li');
+      const pick = button(`@${entry.username}`, '');
+      pick.addEventListener('click', () => {
+        addInput.value = '';
+        void act(() => bridge.command('addPerson', { id: entry.id, username: entry.username }), `Watching @${entry.username}. Reading now.`);
+      });
+      item.append(pick);
+      return item;
+    }));
+    if (!found.length) matches.replaceChildren(create('li', 'No match in your followers or following.', 'wt-note'));
+  }
+
+  async function render() {
+    if (disposed) return;
+    if (rendering) return rendering;
+    rendering = (async () => {
+      try {
+        snapshot = await bridge.snapshot();
+      } catch (error) {
+        statusLine.textContent = String(error?.message || error);
+        return;
+      }
+      if (disposed) return;
+      const meta = snapshot.meta;
+      statusLine.textContent = snapshot.statusText;
+      start.hidden = meta.setupDone || bridge.kind === 'extension';
+      check.hidden = !meta.setupDone;
+      dashboard.hidden = bridge.kind !== 'extension';
+      dashboard.textContent = meta.setupDone ? 'Open dashboard' : 'Finish setup';
+      liteNote.hidden = bridge.kind !== 'lite';
+      drawFeed();
+      drawPeople();
+      seen.disabled = !meta.unseen;
+      onUnseen(meta.unseen || 0);
+      if (visible && meta.unseen) await bridge.command('markSeen').catch(() => {});
+    })();
+    try { await rendering; } finally { rendering = null; }
+  }
+
+  start.addEventListener('click', () => act(() => bridge.command('completeSetup'), 'Watch is on. The first read takes a quiet baseline.'));
+  check.addEventListener('click', () => act(() => bridge.command('checkNow'), 'Checking now.'));
+  dashboard.addEventListener('click', () => act(() => bridge.openDashboard?.(snapshot?.meta?.setupDone ? 'feed' : 'setup')));
+  seen.addEventListener('click', () => act(() => bridge.command('markSeen')));
+  addInput.addEventListener('input', drawMatches);
+
+  const unsubscribe = bridge.subscribe(() => { void render(); });
+  const refresh = setInterval(() => { void render(); }, 30_000);
+  void render();
+
   return Object.freeze({
     render,
-    shown() { visible = true; render(); },
-    hidden() { visible = false; highlighted = new Set(); render(); },
-    dispose() { unsubscribe(); clearInterval(refresh); },
+    shown() { visible = true; void render(); },
+    hidden() { visible = false; },
+    snapshot: () => snapshot,
+    dispose() { disposed = true; clearInterval(refresh); unsubscribe(); },
   });
 }
 
-return Object.freeze({ ago, statusLine, mountFriendWatchPanel });
+return Object.freeze({ ago, personLine, eventParts, visibleEvents, APP_RELEASES_URL, WATCH_GUIDE_URL, historyFileName, mountWatchAppCard, mountWatchPanel });
+})();
+localModules["extension/watch/allowlist.js"] = (() => {
+const { WatchError } = localModules["extension/watch/errors.js"];
+// The only Instagram requests Watch may make.
+//
+// GET routes are plain reads. GraphQL is limited to Instagram's own read-only
+// queries, by exact name; anything that could send, delete, follow, react or
+// mark something as seen is refused before a request is built.
+
+
+const INSTAGRAM_ORIGIN = 'https://www.instagram.com';
+const GRAPHQL_PATH = '/api/graphql';
+
+const ID = '[1-9]\\d{0,29}';
+const RESERVED_FIRST_SEGMENTS = new Set([
+  'accounts', 'api', 'challenge', 'direct', 'explore', 'graphql', 'p', 'reel', 'reels', 'stories', 'tv', 'web',
+]);
+
+const GET_ROUTES = Object.freeze([
+  Object.freeze({ name: 'home', pattern: /^\/$/ }),
+  Object.freeze({ name: 'profile', pattern: /^\/[a-z0-9._]{1,30}\/$/ }),
+  Object.freeze({ name: 'friendships', pattern: new RegExp(`^/api/v1/friendships/${ID}/(?:followers|following)/$`) }),
+  Object.freeze({ name: 'reels-tray', pattern: /^\/api\/v1\/feed\/reels_tray\/$/ }),
+]);
+
+const GRAPHQL_QUERIES = Object.freeze({
+  PolarisDirectInboxQuery: Object.freeze({ purpose: 'dm-inbox' }),
+  IGDThreadDetailQuery: Object.freeze({ purpose: 'dm-thread' }),
+});
+
+const UNSAFE_NAME = /Mutation|Send|Mark|Seen|Delete|Unsend|Remove|Create|Update|Typing|Report|Block|Mute|Follow|Like|React|Share|Upload|Edit|Archive|Approve|Decline|Accept/;
+const UNSAFE_VARIABLE_KEYS = new Set([
+  'tasks', 'input', 'client_mutation_id', 'message', 'text', 'offline_threading_id', 'mark_as_read', 'action',
+]);
+
+function routeForGet(url) {
+  const parsed = new URL(url, INSTAGRAM_ORIGIN);
+  if (parsed.origin !== INSTAGRAM_ORIGIN) {
+    throw new WatchError('blocked-request', 'Watch only reads www.instagram.com.');
+  }
+  const first = parsed.pathname.split('/')[1] || '';
+  for (const route of GET_ROUTES) {
+    if (!route.pattern.test(parsed.pathname)) continue;
+    if (route.name === 'profile' && RESERVED_FIRST_SEGMENTS.has(first)) continue;
+    return route.name;
+  }
+  throw new WatchError('blocked-request', 'That Instagram page is not on the Watch read list.');
+}
+
+function variableKeysDeep(value, keys = new Set(), depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 6) return keys;
+  for (const [key, child] of Object.entries(value)) {
+    keys.add(key);
+    variableKeysDeep(child, keys, depth + 1);
+  }
+  return keys;
+}
+
+function assertReadOnlyQuery(name, variables) {
+  if (!Object.prototype.hasOwnProperty.call(GRAPHQL_QUERIES, name)) {
+    throw new WatchError('blocked-request', `${name || 'That query'} is not on the Watch read list.`);
+  }
+  if (UNSAFE_NAME.test(name) || !/Query$/.test(name)) {
+    throw new WatchError('blocked-request', `${name} is not a read-only query.`);
+  }
+  if (variables !== undefined && (variables === null || typeof variables !== 'object' || Array.isArray(variables))) {
+    throw new WatchError('blocked-request', 'Query variables must be an object.');
+  }
+  for (const key of variableKeysDeep(variables || {})) {
+    if (UNSAFE_VARIABLE_KEYS.has(key)) {
+      throw new WatchError('blocked-request', `Query variables may not include "${key}".`);
+    }
+  }
+  return GRAPHQL_QUERIES[name].purpose;
+}
+
+return Object.freeze({ INSTAGRAM_ORIGIN, GRAPHQL_PATH, GET_ROUTES, GRAPHQL_QUERIES, routeForGet, assertReadOnlyQuery });
+})();
+localModules["extension/watch/client.js"] = (() => {
+const { GRAPHQL_PATH, INSTAGRAM_ORIGIN, assertReadOnlyQuery, routeForGet } = localModules["extension/watch/allowlist.js"];
+const { RETRYABLE_KINDS, WatchError, asWatchError } = localModules["extension/watch/errors.js"];
+const { jazoest, parseGraphqlText, parseHomeSession, parseJsonExact } = localModules["extension/watch/parsers.js"];
+// The Watch Instagram client: every request goes through here.
+//
+// - Only allowlisted GET routes and allowlisted read-only GraphQL queries.
+// - A rolling hourly request budget and a random pause between list pages.
+// - Every request is logged (route, status, timing, size, outcome); no
+//   response content is logged.
+// - Answers are classified so a limit, a sign-out or a challenge stops the
+//   right things instead of looking like "no changes".
+//
+// The host supplies fetch. In the extension, a request rule makes requests
+// the worker starts look like Instagram's own page (Origin and Referer), which
+// GraphQL requires; that lives with the host, not here.
+
+
+
+
+const INSTAGRAM_WEB_APP_ID = '936619743392459';
+const INSTAGRAM_WEB_ASBD_ID = '129477';
+const DEFAULT_REQUESTS_PER_HOUR = 240;
+const HOUR = 3_600_000;
+const SESSION_TTL_MS = 20 * 60_000;
+const SLOW_DOWN_TEXT = /please wait a few minutes|try again later|feedback_required|rate limit/i;
+
+function createRequestBudget({ perHour = DEFAULT_REQUESTS_PER_HOUR, now = Date.now } = {}) {
+  let limit = perHour;
+  let stamps = [];
+  const prune = () => {
+    const cutoff = now() - HOUR;
+    stamps = stamps.filter((stamp) => stamp > cutoff);
+  };
+  return {
+    // `reserve`: requests this caller must leave for others. A friend's long
+    // list stops there, so your own lists and DMs keep running.
+    take({ reserve = 0 } = {}) {
+      prune();
+      const floor = Math.max(0, Math.min(limit - 1, Number.isSafeInteger(reserve) ? reserve : 0));
+      if (stamps.length >= limit - floor) {
+        const freeing = stamps[Math.max(0, stamps.length - (limit - floor))];
+        throw new WatchError('budget', floor ? 'Saving requests for your own lists and DMs.' : 'Hourly request limit reached.',
+          { retryAfterMs: Math.max(1_000, freeing + HOUR - now()), detail: floor ? 'reserve' : '' });
+      }
+      stamps.push(now());
+    },
+    remaining() {
+      prune();
+      return Math.max(0, limit - stamps.length);
+    },
+    setLimit(value) {
+      if (Number.isSafeInteger(value) && value > 0) limit = value;
+    },
+    snapshot: () => ({ limit, used: (prune(), stamps.length) }),
+  };
+}
+
+function retryAfterMs(headers) {
+  const value = Number(headers?.get?.('retry-after'));
+  return Number.isFinite(value) && value > 0 ? value * 1000 : null;
+}
+
+// Decides what an answer means. `expect` is 'json', 'html' or 'graphql'.
+function classifyResponse({ status, finalPath = '', text = '', expect = 'json', retryAfter = null }) {
+  if (status === 429) return { ok: false, kind: 'rate-limited', retryAfterMs: retryAfter };
+  if (finalPath.startsWith('/accounts/login')) return { ok: false, kind: 'signed-out' };
+  if (finalPath.startsWith('/challenge') || /"(?:checkpoint|challenge)_required"/.test(text.slice(0, 4000))) {
+    return { ok: false, kind: 'challenge' };
+  }
+  if (status === 404) return { ok: false, kind: expect === 'html' ? 'ok-not-found' : 'route-unavailable' };
+  if (status >= 500) return { ok: false, kind: 'instagram-error' };
+  if (status < 200 || status >= 300) return { ok: false, kind: 'instagram-error' };
+  if (expect === 'html') return { ok: true };
+  const head = text.trimStart().slice(0, 1);
+  if (expect === 'json' && head !== '{') {
+    // Retired JSON routes answer with the HTML home page (seen 2026-12-01).
+    return { ok: false, kind: 'route-unavailable' };
+  }
+  if (expect === 'json') {
+    let json = null;
+    try { json = parseJsonExact(text); } catch { return { ok: false, kind: 'invalid-response' }; }
+    if (json?.require_login === true) return { ok: false, kind: 'signed-out' };
+    if (json?.spam === true || (typeof json?.message === 'string' && SLOW_DOWN_TEXT.test(json.message))) {
+      return { ok: false, kind: 'rate-limited', retryAfterMs: retryAfter };
+    }
+    if (json?.status === 'fail') return { ok: false, kind: 'instagram-error' };
+    return { ok: true, json };
+  }
+  return { ok: true };
+}
+
+function createInstagramClient({
+  fetchImpl,
+  now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  random = Math.random,
+  log = () => {},
+  budget = createRequestBudget({ now }),
+  pageDelayMs = [800, 1500],
+  timeoutMs = 20_000,
+  expectedViewerId = () => '',
+} = {}) {
+  if (typeof fetchImpl !== 'function') throw new TypeError('createInstagramClient needs fetchImpl');
+  let cachedSession = null;
+  let logger = log;
+
+  async function send({ method, url, headers = {}, body = undefined, expect, route, label, signal, reserve = 0 }) {
+    budget.take({ reserve });
+    const started = now();
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    let text = '';
+    try {
+      if (signal?.aborted) throw new WatchError('aborted', 'The check was stopped.');
+      response = await fetchImpl(url, {
+        method,
+        credentials: 'include',
+        cache: 'no-store',
+        redirect: 'follow',
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      const failure = signal?.aborted ? new WatchError('aborted', 'The check was stopped.')
+        : controller.signal.aborted ? new WatchError('timeout', 'Instagram took too long to answer.')
+          : asWatchError(error);
+      logger({ at: started, method, route, label, status: null, ms: now() - started, bytes: 0, outcome: failure.kind });
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    }
+    let finalPath = '';
+    try { finalPath = new URL(response.url || url).pathname; } catch { finalPath = ''; }
+    const verdict = classifyResponse({ status: response.status, finalPath, text, expect, retryAfter: retryAfterMs(response.headers) });
+    logger({
+      at: started,
+      method,
+      route,
+      label,
+      status: response.status,
+      ms: now() - started,
+      bytes: text.length,
+      outcome: verdict.ok ? 'ok' : verdict.kind,
+    });
+    if (!verdict.ok && verdict.kind === 'ok-not-found') return { status: 404, text, json: null, notFound: true };
+    if (!verdict.ok) {
+      throw new WatchError(verdict.kind, undefined, { retryAfterMs: verdict.retryAfterMs, status: response.status });
+    }
+    return { status: response.status, text, json: verdict.json || null, notFound: false };
+  }
+
+  async function withRetry(task) {
+    try {
+      return await task();
+    } catch (error) {
+      if (!RETRYABLE_KINDS.has(error?.kind)) throw error;
+      await sleep(2_000 + Math.floor(random() * 2_000));
+      return task();
+    }
+  }
+
+  async function get(path, { params = {}, expect = 'json', label = '', signal, reserve = 0 } = {}) {
+    const url = new URL(path, INSTAGRAM_ORIGIN);
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+    }
+    const route = routeForGet(url.href);
+    const headers = expect === 'json'
+      ? { 'X-ASBD-ID': INSTAGRAM_WEB_ASBD_ID, 'X-IG-App-ID': INSTAGRAM_WEB_APP_ID, 'X-Requested-With': 'XMLHttpRequest' }
+      : {};
+    return withRetry(() => send({ method: 'GET', url: url.href, headers, expect, route, label, signal, reserve }));
+  }
+
+  async function session({ force = false, signal } = {}) {
+    if (!force && cachedSession && now() - cachedSession.at < SESSION_TTL_MS) return cachedSession.value;
+    const page = await get('/', { expect: 'html', label: 'home', signal });
+    const value = parseHomeSession(page.text);
+    if (value.state === 'signed-out') throw new WatchError('signed-out', 'Signed out of Instagram.');
+    if (value.state !== 'bound') throw new WatchError('invalid-response', 'Could not confirm the signed-in account.');
+    const expected = expectedViewerId();
+    if (expected && value.viewerId !== expected) {
+      throw new WatchError('account-changed', 'A different account is signed in.');
+    }
+    cachedSession = { at: now(), value };
+    return value;
+  }
+
+  async function graphql({ name, docId, variables = {}, signal, label = name }) {
+    assertReadOnlyQuery(name, variables);
+    if (!/^\d{6,25}$/.test(String(docId || ''))) {
+      throw new WatchError('query-unknown', `Instagram's current ID for ${name} is not known yet.`);
+    }
+    const attempt = async (force) => {
+      const current = await session({ force, signal });
+      const { fbDtsg, lsd, csrf } = current.tokens;
+      if (!fbDtsg || !lsd) throw new WatchError('invalid-response', 'The page tokens GraphQL needs were missing.');
+      const body = new URLSearchParams({
+        av: current.viewerId,
+        __user: '0',
+        __a: '1',
+        __comet_req: '7',
+        fb_dtsg: fbDtsg,
+        jazoest: jazoest(fbDtsg),
+        lsd,
+        fb_api_caller_class: 'RelayModern',
+        fb_api_req_friendly_name: name,
+        variables: JSON.stringify(variables),
+        server_timestamps: 'true',
+        doc_id: String(docId),
+      });
+      if (current.config.spinR) body.set('__spin_r', current.config.spinR);
+      if (current.config.spinB) body.set('__spin_b', current.config.spinB);
+      if (current.config.spinT) body.set('__spin_t', current.config.spinT);
+      if (current.config.hasteSession) body.set('__hs', current.config.hasteSession);
+      const headers = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-ASBD-ID': INSTAGRAM_WEB_ASBD_ID,
+        'X-FB-Friendly-Name': name,
+        'X-FB-LSD': lsd,
+        'X-IG-App-ID': INSTAGRAM_WEB_APP_ID,
+        ...(csrf ? { 'X-CSRFToken': csrf } : {}),
+      };
+      const answer = await send({
+        method: 'POST',
+        url: `${INSTAGRAM_ORIGIN}${GRAPHQL_PATH}`,
+        headers,
+        body: body.toString(),
+        expect: 'graphql',
+        route: `graphql:${name}`,
+        label,
+        signal,
+      });
+      return parseGraphqlText(answer.text);
+    };
+    try {
+      return await attempt(false);
+    } catch (error) {
+      // A stale page token answers with a generic error: refresh once.
+      if (error?.kind !== 'instagram-error') throw error;
+      await sleep(1_500);
+      return attempt(true);
+    }
+  }
+
+  return Object.freeze({
+    get,
+    graphql,
+    session,
+    forgetSession: () => { cachedSession = null; },
+    // The engine routes request entries into its log.
+    setLogger(fn) {
+      logger = (entry) => { try { log(entry); fn(entry); } catch { /* logging never breaks a read */ } };
+    },
+    async pause(signal) {
+      const [min, max] = pageDelayMs;
+      await sleep(min + Math.floor(random() * Math.max(0, max - min)));
+      if (signal?.aborted) throw new WatchError('aborted', 'The check was stopped.');
+    },
+    budget,
+  });
+}
+
+return Object.freeze({ INSTAGRAM_WEB_APP_ID, INSTAGRAM_WEB_ASBD_ID, DEFAULT_REQUESTS_PER_HOUR, createRequestBudget, classifyResponse, createInstagramClient });
+})();
+localModules["extension/watch/change-engine.js"] = (() => {
+const { mediaIdTime } = localModules["extension/watch/parsers.js"];
+// Turns reads into changes. Pure functions: state in, state and events out.
+//
+// Follows and followers:
+// - The first whole read of a list becomes its baseline; it reports nothing.
+// - Someone present now who was absent from the whole baseline is new
+//   (confirmed at once, even from a partial read).
+// - Someone missing from a whole read becomes a "maybe" change at once. A
+//   second whole read without them confirms it; seeing them in any read
+//   drops it. Partial reads never remove anyone.
+// DMs: a message seen before that is missing from a later read covering its
+// time is unsent (Instagram removes it outright; live check 2026-12-01).
+// Stories: a story ID that leaves a friend's live stories before its 24 hours
+// are up was deleted.
+// Posts: an exact post count that goes down means a post was deleted or
+// archived.
+
+
+const DAY = 86_400_000;
+const MAX_THREAD_MESSAGES = 300;
+
+let counter = 0;
+function eventId(at, kind) {
+  counter = (counter + 1) % 1_000_000;
+  return `${kind}-${at}-${counter}-${Math.floor(Math.random() * 1e6)}`;
+}
+
+function emptyListState() {
+  return { baseline: null, maybe: {}, lastRead: null };
+}
+
+const subjectRef = (subject) => ({ id: subject.id, username: subject.username, isOwner: subject.isOwner === true });
+
+function applyListRead(previous, read, { at, subject }) {
+  const state = {
+    baseline: previous?.baseline ? { ...previous.baseline, members: { ...previous.baseline.members } } : null,
+    maybe: { ...(previous?.maybe || {}) },
+    lastRead: { at, whole: read.whole, reason: read.reason, count: read.accounts.length, served: read.served },
+  };
+  const events = [];
+  const updates = [];
+  const confirmedRemovals = [];
+  const present = new Map(read.accounts.map((account) => [account.id, account.username]));
+  const base = { subject: subjectRef(subject), list: read.list };
+
+  if (!state.baseline) {
+    if (read.whole) {
+      state.baseline = { wholeAt: at, members: {} };
+      for (const [id, username] of present) state.baseline.members[id] = { u: username, first: at, last: at };
+    }
+    return { state, events, updates, confirmedRemovals };
+  }
+
+  const members = state.baseline.members;
+  for (const [id, username] of present) {
+    const member = members[id];
+    if (member) {
+      if (member.u !== username) {
+        events.push({ id: eventId(at, 'renamed'), at, type: 'follow', change: 'renamed', status: 'confirmed', ...base,
+          account: { id, username, previousUsername: member.u } });
+      }
+      members[id] = { ...member, u: username, last: at };
+    } else {
+      members[id] = { u: username, first: at, last: at };
+      events.push({ id: eventId(at, 'added'), at, type: 'follow', change: 'added', status: 'confirmed', ...base, account: { id, username } });
+    }
+    if (state.maybe[id]) {
+      updates.push({ eventId: state.maybe[id].eventId, status: 'dropped', at });
+      delete state.maybe[id];
+    }
+  }
+
+  if (read.whole) {
+    state.baseline.wholeAt = at;
+    for (const [id, member] of Object.entries(members)) {
+      if (present.has(id)) continue;
+      const pending = state.maybe[id];
+      if (pending) {
+        updates.push({ eventId: pending.eventId, status: 'confirmed', at });
+        confirmedRemovals.push({ eventId: pending.eventId, account: { id, username: member.u } });
+        delete state.maybe[id];
+        delete members[id];
+      } else {
+        const idForEvent = eventId(at, 'removed');
+        state.maybe[id] = { eventId: idForEvent, since: at };
+        events.push({ id: idForEvent, at, type: 'follow', change: 'removed', status: 'maybe', ...base, account: { id, username: member.u } });
+      }
+    }
+  }
+  return { state, events, updates, confirmedRemovals };
+}
+
+// After a confirmed removal, one profile check says what happened.
+// `profile` is { exists: boolean } or null when the check failed.
+function classifyRemoval({ subject, list }, profile, { youUnfollowed = false } = {}) {
+  if (!profile) return null;
+  if (profile.exists === false) return 'unavailable';
+  if (subject.isOwner && list === 'following') return youUnfollowed ? 'you-unfollowed' : 'removed-or-unfollowed';
+  return 'unfollowed';
+}
+
+// Accounts that vanished as "unavailable" are rechecked daily.
+function applyAvailability(previous, { id, username, exists, at }) {
+  const unavailable = { ...(previous || {}) };
+  const events = [];
+  if (exists === false) {
+    if (!unavailable[id]) unavailable[id] = { username, since: at, checkedAt: at };
+    else unavailable[id] = { ...unavailable[id], checkedAt: at };
+  } else if (exists === true && unavailable[id]) {
+    events.push({ id: eventId(at, 'back'), at, type: 'account', change: 'came-back', status: 'confirmed',
+      account: { id, username: username || unavailable[id].username }, since: unavailable[id].since });
+    delete unavailable[id];
+  }
+  return { unavailable, events };
+}
+
+// --- DMs ---
+
+function emptyThreadState() {
+  return { messages: {}, users: [], isGroup: false, firstReadAt: null };
+}
+
+function senderOf(thread, fbid) {
+  const user = thread.users.find((entry) => entry.fbid && entry.fbid === fbid);
+  return user ? { id: user.id, username: user.username } : { id: '', username: '' };
+}
+
+// `read` is one parsed thread (from the inbox or a thread answer).
+// `keep` decides what of each message is stored: 'record' (who and when),
+// 'text' (plus text), 'thumbnail' or 'media' (plus media addresses; the
+// host saves a small preview or the full file while it is still served).
+function applyThreadRead(previous, read, { at, ownerFbid = '', keep = 'text' }) {
+  const state = {
+    messages: { ...(previous?.messages || {}) },
+    users: read.users.length ? read.users : previous?.users || [],
+    isGroup: read.isGroup || previous?.isGroup === true,
+    firstReadAt: previous?.firstReadAt || at,
+  };
+  const events = [];
+  const readIds = new Set(read.messages.map((message) => message.id));
+  const timed = read.messages.filter((message) => message.timestampMs > 0);
+  const windowStart = timed.length ? Math.min(...timed.map((message) => message.timestampMs)) : null;
+
+  if (previous?.firstReadAt && windowStart !== null) {
+    for (const [id, cached] of Object.entries(previous.messages || {})) {
+      if (readIds.has(id) || cached.unsentAt || cached.ts < windowStart) continue;
+      state.messages[id] = { ...cached, unsentAt: at };
+      events.push({ id: eventId(at, 'unsent'), at, type: 'dm', change: 'unsent', status: 'confirmed',
+        thread: { fbid: read.fbid, isGroup: state.isGroup },
+        account: cached.sender, fromYou: Boolean(ownerFbid && cached.senderFbid === ownerFbid),
+        message: { id, ts: cached.ts, contentType: cached.type, text: cached.text ?? null, hasMedia: Boolean(cached.media?.length) } });
+    }
+  }
+  for (const message of read.messages) {
+    if (message.tombstone && state.messages[message.id] && !state.messages[message.id].unsentAt) {
+      const cached = state.messages[message.id];
+      state.messages[message.id] = { ...cached, unsentAt: at };
+      events.push({ id: eventId(at, 'unsent'), at, type: 'dm', change: 'unsent', status: 'confirmed',
+        thread: { fbid: read.fbid, isGroup: state.isGroup }, account: cached.sender,
+        fromYou: Boolean(ownerFbid && cached.senderFbid === ownerFbid),
+        message: { id: message.id, ts: cached.ts, contentType: cached.type, text: cached.text ?? null } });
+      continue;
+    }
+    if (state.messages[message.id] || message.tombstone) continue;
+    state.messages[message.id] = {
+      ts: message.timestampMs,
+      senderFbid: message.senderFbid,
+      sender: senderOf(state, message.senderFbid),
+      type: message.contentType,
+      ...(keep === 'record' ? {} : { text: message.text }),
+      ...((keep === 'thumbnail' || keep === 'media') && message.mediaUrls?.length ? { media: message.mediaUrls } : {}),
+      seenAt: at,
+    };
+  }
+  const ids = Object.keys(state.messages);
+  if (ids.length > MAX_THREAD_MESSAGES) {
+    ids.sort((a, b) => state.messages[a].ts - state.messages[b].ts);
+    for (const id of ids.slice(0, ids.length - MAX_THREAD_MESSAGES)) {
+      if (!state.messages[id].unsentAt) delete state.messages[id];
+    }
+  }
+  return { state, events };
+}
+
+// Which threads the inbox says changed since the last deep read.
+function threadsNeedingRead(inboxThreads, dmState) {
+  const due = [];
+  for (const thread of inboxThreads) {
+    const known = dmState?.threads?.[thread.fbid];
+    const newest = thread.messages[thread.messages.length - 1];
+    if (!known) { due.push(thread.fbid); continue; }
+    if (newest && !known.messages[newest.id]) due.push(thread.fbid);
+  }
+  return due;
+}
+
+// --- Stories ---
+
+// `reels` come from the stories tray; only watched people are tracked.
+function applyStoryTray(previous, reels, { at, watched }) {
+  const state = { users: { ...(previous?.users || {}) } };
+  const events = [];
+  for (const reel of reels) {
+    if (!watched.has(reel.userId)) continue;
+    const known = state.users[reel.userId] || { items: {} };
+    const items = { ...known.items };
+    const live = new Set(reel.mediaIds);
+    for (const [mediaId, item] of Object.entries(known.items)) {
+      if (live.has(mediaId) || item.deletedAt) continue;
+      const takenAt = item.takenAt;
+      // Only call it deleted when it cannot have expired yet.
+      if (takenAt && at < takenAt + DAY - 10 * 60_000) {
+        items[mediaId] = { ...item, deletedAt: at };
+        events.push({ id: eventId(at, 'story'), at, type: 'story', change: 'deleted', status: 'confirmed',
+          account: { id: reel.userId, username: reel.username }, story: { mediaId, takenAt } });
+      } else {
+        delete items[mediaId];
+      }
+    }
+    for (const mediaId of reel.mediaIds) {
+      if (items[mediaId]) continue;
+      const takenAt = mediaIdTime(mediaId);
+      items[mediaId] = { firstSeen: at, takenAt: takenAt && takenAt <= at + 3_600_000 && takenAt > at - 2 * DAY ? takenAt : null };
+    }
+    for (const [mediaId, item] of Object.entries(items)) {
+      const end = (item.takenAt || item.firstSeen) + 2 * DAY;
+      if (at > end) delete items[mediaId];
+    }
+    state.users[reel.userId] = { items, checkedAt: at };
+  }
+  return { state, events };
+}
+
+// --- Posts ---
+
+function applyProfileCounts(previous, { id, username, counts, at }) {
+  const events = [];
+  const posts = counts?.posts;
+  const before = previous?.posts;
+  if (posts?.exact && before?.exact && posts.value < before.value) {
+    events.push({ id: eventId(at, 'posts'), at, type: 'post', change: 'fewer-posts', status: 'confirmed',
+      account: { id, username }, posts: { before: before.value, after: posts.value } });
+  }
+  return { state: { posts: posts || before || null, followers: counts?.followers || null, following: counts?.following || null, at }, events };
+}
+
+// --- Words ---
+
+const at = (username) => (username ? `@${username}` : 'someone');
+
+function describeEvent(event) {
+  const maybe = event.status === 'maybe' ? 'Maybe: ' : '';
+  const who = at(event.account?.username);
+  if (event.type === 'follow') {
+    const owner = event.subject?.isOwner;
+    const friend = at(event.subject?.username);
+    if (event.change === 'renamed') return `${at(event.account.previousUsername)} is now ${who}`;
+    if (event.change === 'added') {
+      if (event.list === 'followers') return owner ? `${who} followed you` : `${who} followed ${friend}`;
+      return owner ? `You followed ${who}` : `${friend} followed ${who}`;
+    }
+    let text;
+    if (event.list === 'followers') text = owner ? `${who} unfollowed you` : `${who} unfollowed ${friend}`;
+    else text = owner ? `You no longer follow ${who}` : `${friend} unfollowed ${who}`;
+    if (event.classification === 'unavailable') text += ' (account unavailable: deactivated, deleted or blocked you)';
+    if (event.classification === 'removed-or-unfollowed') text += ' (they removed you, or you unfollowed on another device)';
+    return `${maybe}${text}`;
+  }
+  if (event.type === 'account' && event.change === 'came-back') return `${who} is back (account available again)`;
+  if (event.type === 'dm') return event.fromYou ? 'You unsent a message' : `${who} unsent a message`;
+  if (event.type === 'story') return `${who} deleted a story`;
+  if (event.type === 'post') return `${who} has fewer posts (${event.posts.before} to ${event.posts.after}): deleted or archived`;
+  return 'Change';
+}
+
+return Object.freeze({ MAX_THREAD_MESSAGES, eventId, emptyListState, applyListRead, classifyRemoval, applyAvailability, emptyThreadState, applyThreadRead, threadsNeedingRead, applyStoryTray, applyProfileCounts, describeEvent });
+})();
+localModules["extension/watch/list-reader.js"] = (() => {
+const { WatchError } = localModules["extension/watch/errors.js"];
+const { parseFriendshipPage } = localModules["extension/watch/parsers.js"];
+// Reads one Followers or Following list by account ID, resumably.
+//
+// Instagram serves these lists as offset pages over an order that can change
+// between requests, so one pass can repeat some accounts and skip others.
+// A read is "whole" only when it is proven:
+// - clean pass: the list ended and every served row was a different account;
+//   or
+// - stable union: across passes the union stopped growing and covers at least
+//   as many accounts as any pass served rows.
+// Pages where the cursor moved further than the rows served mean Instagram
+// hides some accounts from this list (seen live 2026-12-01: deactivated or
+// restricted accounts, the same ones each read). "Whole" then means every
+// account Instagram shows; the hidden count is reported, and the change
+// engine's maybe-then-confirm step guards against a hidden set that shifts.
+//
+// After every page the reader hands back a checkpoint, so a reload, a worker
+// restart or a stop resumes from the same page instead of starting over.
+
+
+
+const LIST_TYPES = Object.freeze(['followers', 'following']);
+const PAGE_SIZE = 25;
+const MAX_PASSES = 6;
+const MAX_PAGES_PER_PASS = 400;
+
+const freshPass = () => ({ cursor: '', served: 0, ids: [], withheld: 0, lastOffset: 0, cursors: [], pages: 0 });
+
+function emptyCheckpoint(userId, list) {
+  return { userId, list, pass: 1, union: {}, extras: {}, maxServed: 0, pages: 0, passes: [], current: freshPass() };
+}
+
+function validCheckpoint(checkpoint, userId, list) {
+  return checkpoint && checkpoint.userId === userId && checkpoint.list === list
+    && checkpoint.current && typeof checkpoint.union === 'object' && Number.isInteger(checkpoint.pass);
+}
+
+function result(state, whole, reason) {
+  return {
+    userId: state.userId,
+    list: state.list,
+    accounts: Object.entries(state.union).map(([id, username]) => ({ id, username })),
+    extras: state.extras,
+    whole,
+    reason,
+    passes: state.passes.length + (state.current.pages ? 1 : 0),
+    pages: state.pages,
+    served: Math.max(state.maxServed, state.current.served),
+    // Accounts Instagram hid in the last finished pass.
+    withheld: state.passes.length ? state.passes[state.passes.length - 1].withheld : state.current.withheld,
+  };
+}
+
+async function readList({
+  client,
+  userId,
+  list,
+  checkpoint = null,
+  onCheckpoint = async () => {},
+  signal,
+  maxPasses = MAX_PASSES,
+  maxPagesPerPass = MAX_PAGES_PER_PASS,
+  label = list,
+  // Big lists are read one pass per call: the unfinished union is kept in the
+  // checkpoint and the next call adds a pass, so one person's long list never
+  // spends the whole hourly request budget in one go (seen live 2026-12-01).
+  spreadPassesAbove = Infinity,
+  // Requests to leave in the hourly budget (see createRequestBudget).
+  reserve = 0,
+}) {
+  if (!LIST_TYPES.includes(list)) throw new WatchError('blocked-request', 'Unknown list type.');
+  const state = validCheckpoint(checkpoint, userId, list) ? structuredClone(checkpoint) : emptyCheckpoint(userId, list);
+
+  while (state.pass <= maxPasses) {
+    const pass = state.current;
+    // Pages of the current pass.
+    for (;;) {
+      if (signal?.aborted) throw new WatchError('aborted', 'The check was stopped.');
+      const params = { count: PAGE_SIZE, search_surface: 'follow_list_page', query: '', enable_groups: 'true' };
+      if (list === 'following') params.includes_hashtags = 'false';
+      if (pass.cursor) params.max_id = pass.cursor;
+      const answer = await client.get(`/api/v1/friendships/${userId}/${list}/`, { params, expect: 'json', label, signal, reserve });
+      const page = parseFriendshipPage(answer.json);
+      if (page.limited) {
+        await onCheckpoint(null);
+        return result(state, false, 'instagram-limited');
+      }
+      const before = new Set(pass.ids);
+      for (const row of page.rows) {
+        state.union[row.id] = row.username;
+        if (row.latestReelMedia) state.extras[row.id] = { latestReelMedia: row.latestReelMedia };
+        if (!before.has(row.id)) {
+          before.add(row.id);
+          pass.ids.push(row.id);
+        }
+      }
+      pass.served += page.served;
+      pass.pages += 1;
+      state.pages += 1;
+      const offset = Number(page.nextMaxId);
+      if (page.nextMaxId && Number.isSafeInteger(offset)) {
+        const advance = offset - pass.lastOffset;
+        if (advance > page.served) pass.withheld += advance - page.served;
+        pass.lastOffset = offset;
+      }
+      const repeated = page.nextMaxId && pass.cursors.includes(page.nextMaxId);
+      if (page.nextMaxId) pass.cursors.push(page.nextMaxId);
+      pass.cursor = page.nextMaxId || '';
+      const ended = !page.hasMore || !page.nextMaxId;
+      if (ended || repeated || pass.pages >= maxPagesPerPass) {
+        pass.natural = ended && !repeated;
+        break;
+      }
+      await onCheckpoint(state);
+      await client.pause(signal);
+    }
+
+    // Judge the finished pass.
+    const pass2 = state.current;
+    const unionBefore = state.passes.length ? state.passes[state.passes.length - 1].unionSize : 0;
+    const unionSize = Object.keys(state.union).length;
+    state.maxServed = Math.max(state.maxServed, pass2.served);
+    state.passes.push({ served: pass2.served, unique: pass2.ids.length, withheld: pass2.withheld, natural: pass2.natural === true, unionSize });
+    state.current = freshPass();
+    if (!pass2.natural) {
+      await onCheckpoint(null);
+      return result(state, false, 'stopped-early');
+    }
+    if (pass2.served === pass2.ids.length) {
+      await onCheckpoint(null);
+      return result(state, true, 'clean-pass');
+    }
+    if (state.passes.length > 1 && unionSize === unionBefore && unionSize >= state.maxServed) {
+      await onCheckpoint(null);
+      return result(state, true, 'union-stable');
+    }
+    state.pass += 1;
+    if (state.pass > maxPasses) break;
+    await onCheckpoint(state);
+    if (state.maxServed > spreadPassesAbove) {
+      return { ...result(state, false, 'in-progress'), inProgress: true, nextPass: state.pass };
+    }
+    await client.pause(signal);
+  }
+  await onCheckpoint(null);
+  return result(state, false, 'union-unstable');
+}
+
+return Object.freeze({ LIST_TYPES, PAGE_SIZE, MAX_PASSES, MAX_PAGES_PER_PASS, emptyCheckpoint, readList });
+})();
+localModules["extension/watch/scheduler.js"] = (() => {
+
+// What Watch reads next, and when. Pure planning; the runner does the reads.
+//
+// - Your own lists: every 15 minutes (adaptive) or the fixed interval.
+// - Each friend: every hour; every 3 hours from 500 accounts in a list, every
+//   6 hours from 2,000.
+// - DMs: the inbox every few minutes (setting); threads only when they change.
+// - Stories: every 2 hours while friends are watched.
+// - Removed accounts get one profile check; unavailable ones a daily recheck.
+// Due jobs are served oldest-overdue first, so nobody is starved. A limit
+// warning from Instagram pauses everything with growing back-off.
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const DEFAULT_FRIEND_LIMIT = 10;
+// Friends with long lists are read less often: a read costs about one
+// request per 25 accounts per pass, and the hourly budget is shared.
+const LARGE_LIST_ROWS = 500;
+const HUGE_LIST_ROWS = 2_000;
+const BACKOFF_STEPS_MS = Object.freeze([15 * MINUTE, HOUR, 3 * HOUR, 6 * HOUR]);
+const BACKOFF_RESET_MS = 6 * HOUR;
+const DM_POLL_CHOICES_MINUTES = Object.freeze([2, 5, 15, 30]);
+const FIXED_INTERVAL_CHOICES_MINUTES = Object.freeze([15, 30, 60, 120, 360]);
+
+const DEFAULT_SETTINGS = Object.freeze({
+  cadence: 'adaptive',
+  fixedMinutes: 30,
+  track: Object.freeze({ yourLists: true, friendLists: true, dms: true, stories: true, posts: true }),
+  dmPollMinutes: 5,
+  dmScope: 'all',
+  dmChosen: Object.freeze([]),
+  keep: 'thumbnail',
+  friendLimit: DEFAULT_FRIEND_LIMIT,
+  uncapped: false,
+  requestsPerHour: 240,
+  retention: Object.freeze({ feedDays: null, logDays: 30 }),
+  alerts: Object.freeze({ notification: true, badge: true, sound: false, dailySummary: false, summaryHour: 20 }),
+  runWhenChromeClosed: false,
+  desktopMirror: false,
+  updateCheck: true,
+});
+
+function listIntervalMs({ isOwner, largestList = 0 }, settings = DEFAULT_SETTINGS) {
+  if (settings.cadence === 'fixed') return Math.max(15, settings.fixedMinutes || 30) * MINUTE;
+  if (isOwner) return 15 * MINUTE;
+  if (largestList >= HUGE_LIST_ROWS) return 6 * HOUR;
+  return largestList >= LARGE_LIST_ROWS ? 3 * HOUR : HOUR;
+}
+
+function canAddFriend(count, settings = DEFAULT_SETTINGS) {
+  return settings.uncapped === true || count < (settings.friendLimit || DEFAULT_FRIEND_LIMIT);
+}
+
+// Rough request cost of one friend read: two lists of ~25 rows a page.
+function listPages(size) {
+  return Math.max(1, Math.ceil((size || 100) / 25));
+}
+
+// Plain estimate for the "unlimited friends" pop-up: how often each friend
+// can be read inside the hourly request budget.
+function estimateFriendCycle(friendSizes, settings = DEFAULT_SETTINGS) {
+  const budget = Math.max(30, (settings.requestsPerHour || 240) - 60); // keep room for your lists and DMs
+  const perCycle = friendSizes.reduce((sum, size) => sum + 2 * listPages(size), 0);
+  const hours = perCycle / budget;
+  const floor = friendSizes.some((size) => size >= LARGE_LIST_ROWS) ? 3 : 1;
+  return Math.max(floor, Math.ceil(hours * 10) / 10);
+}
+
+function planJobs(state, now) {
+  const settings = state.settings || DEFAULT_SETTINGS;
+  const jobs = [];
+  const last = state.jobs || {};
+  const add = (key, type, intervalMs, extra = {}) => {
+    const lastRunAt = last[key]?.lastRunAt || 0;
+    const manual = last[key]?.manualAt && last[key].manualAt > lastRunAt;
+    jobs.push({ key, type, intervalMs, lastRunAt, dueAt: lastRunAt ? lastRunAt + intervalMs : 0, manual: Boolean(manual), ...extra });
+  };
+  if (!state.owner) return jobs;
+  if (settings.track.yourLists) {
+    add(`lists:${state.owner.id}`, 'lists', listIntervalMs({ isOwner: true }, settings), { subject: { ...state.owner, isOwner: true } });
+  }
+  if (settings.track.friendLists) {
+    for (const friend of state.people || []) {
+      add(`lists:${friend.id}`, 'lists', listIntervalMs({ isOwner: false, largestList: friend.largestList || 0 }, settings),
+        { subject: { id: friend.id, username: friend.username, isOwner: false } });
+    }
+  }
+  if (settings.track.dms) add('dm-inbox', 'dm-inbox', Math.max(2, settings.dmPollMinutes || 5) * MINUTE);
+  for (const fbid of state.dmQueue || []) add(`dm-thread:${fbid}`, 'dm-thread', 0, { threadFbid: fbid, dueAt: 0 });
+  if (settings.track.stories && (state.people || []).length) add('stories', 'stories', 2 * HOUR);
+  if (settings.track.posts) {
+    for (const friend of state.people || []) {
+      add(`profile:${friend.id}`, 'profile', 6 * HOUR, { subject: { id: friend.id, username: friend.username, isOwner: false } });
+    }
+  }
+  for (const pending of state.classify || []) {
+    jobs.push({ key: `classify:${pending.eventId}`, type: 'classify', intervalMs: 0, lastRunAt: 0, dueAt: 0, manual: false, pending });
+  }
+  for (const [id, entry] of Object.entries(state.unavailable || {})) {
+    jobs.push({ key: `recheck:${id}`, type: 'recheck', intervalMs: 24 * HOUR, lastRunAt: entry.checkedAt || 0,
+      dueAt: (entry.checkedAt || 0) + 24 * HOUR, manual: false, account: { id, username: entry.username } });
+  }
+  return jobs.map((job) => ({ ...job, dueAt: job.type === 'dm-thread' ? 0 : job.dueAt }));
+}
+
+// The next job to run now, or null with the time to wake up.
+function nextJob(jobs, now, backoff = null) {
+  if (backoff?.until && backoff.until > now) return { job: null, wakeAt: backoff.until, reason: 'backoff' };
+  const due = jobs.filter((job) => job.manual || job.dueAt <= now);
+  if (!due.length) {
+    const soonest = jobs.length ? Math.min(...jobs.map((job) => job.dueAt)) : null;
+    return { job: null, wakeAt: soonest, reason: 'idle' };
+  }
+  const urgency = (job) => {
+    if (job.manual) return 4;
+    if (job.type === 'classify') return 3;
+    if (job.type === 'dm-thread') return 2;
+    return 0;
+  };
+  due.sort((a, b) => {
+    const priority = urgency(b) - urgency(a);
+    if (priority) return priority;
+    // Overdue relative to its own interval, then whoever waited longest.
+    const ratio = (job) => (job.intervalMs ? (now - job.dueAt) / job.intervalMs : 0);
+    const byRatio = ratio(b) - ratio(a);
+    if (Math.abs(byRatio) > 1e-9) return byRatio;
+    return a.lastRunAt - b.lastRunAt;
+  });
+  return { job: due[0], wakeAt: now, reason: 'due' };
+}
+
+function backoffAfterLimit(previous, now, retryAfterMs = null) {
+  const recentlyLimited = Number.isFinite(previous?.lastLimitAt) && now - previous.lastLimitAt < BACKOFF_RESET_MS;
+  const level = recentlyLimited ? Math.min((previous.level || 0) + 1, BACKOFF_STEPS_MS.length - 1) : 0;
+  const wait = Math.max(BACKOFF_STEPS_MS[level], retryAfterMs || 0);
+  return { level, until: now + wait, lastLimitAt: now };
+}
+
+return Object.freeze({ DEFAULT_FRIEND_LIMIT, LARGE_LIST_ROWS, HUGE_LIST_ROWS, BACKOFF_STEPS_MS, BACKOFF_RESET_MS, DM_POLL_CHOICES_MINUTES, FIXED_INTERVAL_CHOICES_MINUTES, DEFAULT_SETTINGS, listIntervalMs, canAddFriend, estimateFriendCycle, planJobs, nextJob, backoffAfterLimit });
+})();
+localModules["extension/watch/store.js"] = (() => {
+const { DEFAULT_SETTINGS } = localModules["extension/watch/scheduler.js"];
+// Watch storage. One writer (the background worker, or the one tab that runs
+// checks in the lite script) owns every write; screens send commands and
+// redraw when the store says something changed.
+//
+// State is split into documents so a busy DM cache or a long log does not
+// rewrite everything on each save:
+//   meta        owner, people, settings, schedule, status, back-off
+//   lists       baseline and maybe state per person and list
+//   events      the change feed (append-only, status updates in place)
+//   log         one entry per request and per check
+//   dm          cached messages per thread
+//   stories     story IDs per watched person
+//   profiles    last public counts per person
+//   checkpoints unfinished list reads, so a restart resumes them
+//
+// The host supplies `kv` with async get(key), set(key, value), remove(key).
+
+
+const WATCH_SCHEMA = 1;
+const DOCS = Object.freeze(['meta', 'lists', 'events', 'log', 'dm', 'stories', 'profiles', 'checkpoints']);
+const MAX_EVENTS = 20_000;
+const MAX_LOG = 20_000;
+const DAY = 86_400_000;
+
+const clone = (value) => structuredClone(value);
+
+function defaultSettings() {
+  return clone(DEFAULT_SETTINGS);
+}
+
+function emptyDoc(name) {
+  switch (name) {
+    case 'meta': return {
+      schema: WATCH_SCHEMA,
+      owner: null,
+      people: [],
+      settings: defaultSettings(),
+      setupDone: false,
+      jobs: {},
+      backoff: null,
+      status: { state: 'setting-up', detail: '', at: null },
+      personStatus: {},
+      unavailable: {},
+      classify: [],
+      dmQueue: [],
+      queries: {},
+      unseen: 0,
+    };
+    case 'events': return { items: [] };
+    case 'log': return { entries: [] };
+    case 'dm': return { threads: {} };
+    default: return {};
+  }
+}
+
+// Fills gaps from older or partial saves without throwing anything away.
+function normalizeMeta(value) {
+  const base = emptyDoc('meta');
+  if (!value || typeof value !== 'object' || value.schema !== WATCH_SCHEMA) return base;
+  const settings = { ...base.settings, ...(value.settings || {}) };
+  settings.track = { ...base.settings.track, ...(value.settings?.track || {}) };
+  settings.retention = { ...base.settings.retention, ...(value.settings?.retention || {}) };
+  settings.alerts = { ...base.settings.alerts, ...(value.settings?.alerts || {}) };
+  return { ...base, ...value, settings };
+}
+
+function createWatchStore({ kv, namespace, now = Date.now }) {
+  if (!kv || typeof kv.get !== 'function' || typeof kv.set !== 'function') throw new TypeError('createWatchStore needs kv');
+  if (!/^[A-Za-z0-9:_-]{1,80}$/.test(String(namespace || ''))) throw new TypeError('createWatchStore needs a namespace');
+  const cache = new Map();
+  const listeners = new Set();
+  let queue = Promise.resolve();
+  const key = (doc) => `watch5:${namespace}:${doc}`;
+
+  async function load(doc) {
+    if (!DOCS.includes(doc)) throw new Error(`Unknown Watch document ${doc}`);
+    if (!cache.has(doc)) {
+      const stored = await kv.get(key(doc));
+      const value = doc === 'meta' ? normalizeMeta(stored) : (stored && typeof stored === 'object' ? stored : emptyDoc(doc));
+      cache.set(doc, value);
+    }
+    return cache.get(doc);
+  }
+
+  // Serialized read-modify-write over the named documents. `fn` gets copies;
+  // whatever it changes is saved, then listeners hear which documents changed.
+  function transact(docs, fn) {
+    const run = queue.then(async () => {
+      const drafts = {};
+      for (const doc of docs) drafts[doc] = clone(await load(doc));
+      const result = await fn(drafts);
+      const changed = [];
+      for (const doc of docs) {
+        const before = JSON.stringify(cache.get(doc));
+        const after = JSON.stringify(drafts[doc]);
+        if (before === after) continue;
+        await kv.set(key(doc), drafts[doc]);
+        cache.set(doc, drafts[doc]);
+        changed.push(doc);
+      }
+      if (changed.length) for (const listener of listeners) { try { listener(changed); } catch { /* a screen error never breaks a save */ } }
+      return result;
+    });
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  return Object.freeze({
+    namespace,
+    async read(doc) { return clone(await load(doc)); },
+    transact,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    // Hosts call this when another context changed storage (cross-tab).
+    forget(docs = DOCS) { for (const doc of docs) cache.delete(doc); },
+    async prune({ at = now() } = {}) {
+      return transact(['meta', 'events', 'log'], ({ meta, events, log }) => {
+        const { feedDays, logDays } = meta.settings.retention;
+        if (Number.isFinite(feedDays) && feedDays > 0) {
+          events.items = events.items.filter((item) => item.at >= at - feedDays * DAY);
+        }
+        if (events.items.length > MAX_EVENTS) events.items = events.items.slice(-MAX_EVENTS);
+        const days = Number.isFinite(logDays) && logDays > 0 ? logDays : 30;
+        log.entries = log.entries.filter((entry) => entry.at >= at - days * DAY).slice(-MAX_LOG);
+      });
+    },
+    async clearAll() {
+      for (const doc of DOCS) {
+        cache.delete(doc);
+        if (typeof kv.remove === 'function') await kv.remove(key(doc));
+      }
+      for (const listener of listeners) { try { listener([...DOCS]); } catch { /* ignore */ } }
+    },
+  });
+}
+
+// Event helpers used inside transactions.
+function appendEvents(eventsDoc, events) {
+  for (const event of events) eventsDoc.items.push({ ...event, seen: false });
+  if (eventsDoc.items.length > MAX_EVENTS) eventsDoc.items = eventsDoc.items.slice(-MAX_EVENTS);
+}
+
+function applyEventUpdates(eventsDoc, updates) {
+  if (!updates.length) return;
+  const byId = new Map(updates.map((update) => [update.eventId, update]));
+  eventsDoc.items = eventsDoc.items.map((item) => {
+    const update = byId.get(item.id);
+    if (!update) return item;
+    const next = { ...item, status: update.status, [`${update.status}At`]: update.at };
+    if (update.classification !== undefined) next.classification = update.classification;
+    // A dropped maybe stays in the log, not in the feed; a confirmed one is news again.
+    if (update.status === 'confirmed') next.seen = false;
+    return next;
+  });
+}
+
+function unseenCount(eventsDoc) {
+  return eventsDoc.items.filter((item) => !item.seen && item.status !== 'dropped').length;
+}
+
+return Object.freeze({ WATCH_SCHEMA, DOCS, MAX_EVENTS, MAX_LOG, defaultSettings, emptyDoc, normalizeMeta, createWatchStore, appendEvents, applyEventUpdates, unseenCount });
+})();
+localModules["extension/watch/engine.js"] = (() => {
+const { assertReadOnlyQuery } = localModules["extension/watch/allowlist.js"];
+const { applyAvailability, applyListRead, applyProfileCounts, applyStoryTray, applyThreadRead, classifyRemoval, threadsNeedingRead } = localModules["extension/watch/change-engine.js"];
+const { GLOBAL_STOP_KINDS, WatchError, asWatchError, describeError } = localModules["extension/watch/errors.js"];
+const { LIST_TYPES, readList } = localModules["extension/watch/list-reader.js"];
+const { cleanId, cleanUsername, parseDirectThreads, parseProfileHtml, parseReelsTray } = localModules["extension/watch/parsers.js"];
+const { backoffAfterLimit, canAddFriend, nextJob, planJobs } = localModules["extension/watch/scheduler.js"];
+const { MAX_LOG, appendEvents, applyEventUpdates, unseenCount } = localModules["extension/watch/store.js"];
+// The Watch engine: runs due jobs one at a time and saves after each.
+//
+// The host calls `tick()` from a timer (an alarm in the extension worker, an
+// interval in the lite script). Each job stands alone: one friend's failure
+// never stops the others, and only a limit warning, a sign-out, a challenge
+// or a different signed-in account pause everything. List reads save a
+// checkpoint after every page, so a stopped or restarted worker resumes.
+//
+// Screens never write: they call the commands below (through the host's
+// messaging) and redraw when the store reports a change.
+
+
+
+
+
+
+
+
+const MINUTE = 60_000;
+const MAX_DM_QUEUE = 10;
+// Lists longer than this are read one pass per job, and their next pass comes
+// back a few minutes later between other people's reads.
+const SPREAD_LIST_ROWS = 500;
+const CONTINUE_AFTER_MS = 5 * MINUTE;
+// A profile read this recent settles whether an empty list is shown to you.
+const PROFILE_FRESH_MS = 6 * 60 * 60_000;
+// Requests a friend's list read leaves in the hourly budget, for your own
+// lists, DMs and profile checks. It resumes from its checkpoint later.
+const FRIEND_LIST_RESERVE = 60;
+const KEEP_MODES = new Set(['record', 'text', 'thumbnail', 'media']);
+const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
+
+function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} }) {
+  let running = null;
+  let pendingLog = [];
+  const log = (entry) => { pendingLog.push(entry); };
+  client.setLogger?.((entry) => log({ kind: 'request', ...entry }));
+  const flushLog = () => store.transact(['log'], ({ log: doc }) => {
+    if (!pendingLog.length) return;
+    doc.entries.push(...pendingLog);
+    pendingLog = [];
+    if (doc.entries.length > MAX_LOG) doc.entries = doc.entries.slice(-MAX_LOG);
+  });
+
+  async function setStatus(status) {
+    await store.transact(['meta'], ({ meta }) => {
+      meta.status = { ...status, at: now() };
+    });
+  }
+
+  async function bindOwner(signal) {
+    const session = await client.session({ signal });
+    const viewer = { id: cleanId(session.viewerId), username: cleanUsername(session.username) };
+    return store.transact(['meta'], ({ meta }) => {
+      if (meta.owner && meta.owner.id !== viewer.id) {
+        throw new WatchError('account-changed', 'A different account is signed in.');
+      }
+      if (!meta.owner) meta.owner = viewer;
+      else if (viewer.username && meta.owner.username !== viewer.username) meta.owner = { ...meta.owner, username: viewer.username };
+      return meta.owner;
+    });
+  }
+
+  async function emit(events) {
+    if (!events.length) return;
+    try { await onEvents(events); } catch { /* alerts never break a check */ }
+  }
+
+  // --- Jobs ---
+
+  async function readOneList(subject, list, signal) {
+    const key = `${subject.id}:${list}`;
+    const checkpoints = await store.read('checkpoints');
+    return readList({
+      client,
+      userId: subject.id,
+      list,
+      checkpoint: checkpoints[key] || null,
+      signal,
+      spreadPassesAbove: SPREAD_LIST_ROWS,
+      reserve: subject.isOwner ? 0 : FRIEND_LIST_RESERVE,
+      label: `${subject.isOwner ? 'you' : `@${subject.username}`} ${list}`,
+      onCheckpoint: (state) => store.transact(['checkpoints'], ({ checkpoints: doc }) => {
+        if (state) doc[key] = state;
+        else delete doc[key];
+      }),
+    });
+  }
+
+  async function applyRead(subject, read) {
+    const at = now();
+    const key = `${subject.id}:${read.list}`;
+    return store.transact(['lists', 'events', 'meta'], ({ lists, events, meta }) => {
+      const result = applyListRead(lists[key], read, { at, subject });
+      lists[key] = result.state;
+      appendEvents(events, result.events);
+      applyEventUpdates(events, result.updates);
+      for (const removal of result.confirmedRemovals) {
+        meta.classify.push({ eventId: removal.eventId, account: removal.account, subject, list: read.list, at });
+      }
+      const person = meta.personStatus[subject.id] || {};
+      meta.personStatus[subject.id] = {
+        ...person,
+        [read.list]: { at, whole: read.whole, reason: read.reason, count: read.accounts.length, hidden: read.withheld || 0 },
+        error: null,
+      };
+      if (!subject.isOwner) {
+        meta.people = meta.people.map((entry) => (entry.id === subject.id
+          ? { ...entry, largestList: Math.max(entry.largestList || 0, read.served || 0) } : entry));
+      }
+      meta.unseen = unseenCount(events);
+      const changed = [...result.events, ...result.updates.filter((update) => update.status === 'confirmed')
+        .map((update) => events.items.find((item) => item.id === update.eventId)).filter(Boolean)];
+      return { newMaybes: result.events.filter((event) => event.status === 'maybe').length, changed };
+    });
+  }
+
+  // A friend's list that comes back empty while their profile shows people
+  // in it is not shown to you (a private account you don't follow, for
+  // example). It is never a baseline: if Instagram shows it later, that read
+  // starts quietly instead of reporting everyone in it as new.
+  async function listNotShown(subject, list, read, signal) {
+    if (subject.isOwner || !read.whole || (read.served || 0) > 0) return false;
+    let profile = (await store.read('profiles'))[subject.id];
+    if (!profile || !(now() - (profile.at || 0) < PROFILE_FRESH_MS)) {
+      await runProfile(subject, signal);
+      profile = (await store.read('profiles'))[subject.id];
+    }
+    const shown = profile?.[list]?.value;
+    return !Number.isFinite(shown) || shown > 0;
+  }
+
+  async function markNotShown(subject, list) {
+    const at = now();
+    await store.transact(['lists', 'meta'], ({ lists, meta }) => {
+      delete lists[`${subject.id}:${list}`];
+      const person = meta.personStatus[subject.id] || {};
+      if (person.reading?.list === list) delete person.reading;
+      meta.personStatus[subject.id] = {
+        ...person,
+        [list]: { at, whole: false, reason: 'not-shown', count: 0, hidden: 0 },
+        error: null,
+      };
+    });
+  }
+
+  async function runLists(subject, signal) {
+    let failure = null;
+    let inProgress = false;
+    let deferUntil = null;
+    if (!subject.isOwner) {
+      await store.transact(['meta'], ({ meta }) => {
+        if (meta.personStatus[subject.id]?.waiting) delete meta.personStatus[subject.id].waiting;
+      });
+    }
+    for (const list of LIST_TYPES) {
+      try {
+        const read = await readOneList(subject, list, signal);
+        if (!read.inProgress && await listNotShown(subject, list, read, signal)) {
+          await markNotShown(subject, list);
+          continue;
+        }
+        if (read.inProgress) {
+          inProgress = true;
+          await store.transact(['meta'], ({ meta }) => {
+            meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}),
+              reading: { list, pass: read.nextPass, seen: read.accounts.length, at: now() }, error: null };
+          });
+          continue;
+        }
+        let outcome = await applyRead(subject, read);
+        await store.transact(['meta'], ({ meta }) => {
+          const status = meta.personStatus[subject.id];
+          if (status?.reading?.list === list) delete status.reading;
+        });
+        await emit(outcome.changed);
+        // Someone missing from a whole read: one quick re-read of that list
+        // confirms a real unfollow now instead of a whole interval later.
+        // Long lists wait for their next read instead, to spare requests.
+        if (outcome.newMaybes && read.whole && read.served <= SPREAD_LIST_ROWS) {
+          await client.pause(signal);
+          const again = await readOneList(subject, list, signal);
+          outcome = await applyRead(subject, again);
+          await emit(outcome.changed);
+        }
+      } catch (error) {
+        const failed = asWatchError(error);
+        // A friend's list reached the budget reserve: it waits, from its
+        // checkpoint, instead of pausing everything.
+        if (failed.kind === 'budget' && failed.detail === 'reserve') {
+          deferUntil = now() + (failed.retryAfterMs || 15 * MINUTE);
+          await store.transact(['meta'], ({ meta }) => {
+            meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}), waiting: { list, until: deferUntil } };
+          });
+          break;
+        }
+        if (GLOBAL_STOP_KINDS.has(failed.kind) || failed.kind === 'aborted') throw failed;
+        failure = failed;
+        await store.transact(['meta'], ({ meta }) => {
+          meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}),
+            error: { list, kind: failed.kind, text: describeError(failed), at: now() } };
+        });
+      }
+    }
+    if (failure) throw failure;
+    return { inProgress, deferUntil };
+  }
+
+  function scopeFilter(settings) {
+    const scope = DM_SCOPES.has(settings.dmScope) ? settings.dmScope : 'all';
+    const chosen = new Set(settings.dmChosen || []);
+    return (thread) => (scope === 'all' || (scope === 'one-to-one' && !thread.isGroup) || (scope === 'chosen' && chosen.has(thread.fbid)));
+  }
+
+  async function applyThreads(threads, { fromInbox }) {
+    const at = now();
+    return store.transact(['dm', 'events', 'meta'], ({ dm, events, meta }) => {
+      const keep = KEEP_MODES.has(meta.settings.keep) ? meta.settings.keep : 'thumbnail';
+      const inScope = threads.filter(scopeFilter(meta.settings));
+      const due = fromInbox ? threadsNeedingRead(inScope, dm) : [];
+      const all = [];
+      for (const thread of inScope) {
+        const ownerFbid = thread.viewerFbid || meta.ownerFbid || '';
+        if (thread.viewerFbid && !meta.ownerFbid) meta.ownerFbid = thread.viewerFbid;
+        const result = applyThreadRead(dm.threads[thread.fbid], thread, { at, ownerFbid, keep });
+        dm.threads[thread.fbid] = result.state;
+        all.push(...result.events);
+      }
+      appendEvents(events, all);
+      if (fromInbox) meta.dmQueue = [...new Set([...(meta.dmQueue || []), ...due])].slice(0, MAX_DM_QUEUE);
+      meta.unseen = unseenCount(events);
+      return all;
+    });
+  }
+
+  async function queryTemplate(name) {
+    const meta = await store.read('meta');
+    const template = meta.queries?.[name];
+    if (!template?.docId) throw new WatchError('query-unknown', `Instagram's current ID for ${name} is not known yet.`);
+    return template;
+  }
+
+  async function runDmInbox(signal) {
+    const template = await queryTemplate('PolarisDirectInboxQuery');
+    const json = await client.graphql({ name: 'PolarisDirectInboxQuery', docId: template.docId, variables: template.variables || {}, signal, label: 'DM inbox' });
+    await emit(await applyThreads(parseDirectThreads(json), { fromInbox: true }));
+  }
+
+  async function runDmThread(fbid, signal) {
+    const template = await queryTemplate('IGDThreadDetailQuery');
+    const variables = { ...(template.variables || {}), thread_fbid: fbid };
+    if ('min_uq_seq_id' in variables) variables.min_uq_seq_id = null;
+    try {
+      const json = await client.graphql({ name: 'IGDThreadDetailQuery', docId: template.docId, variables, signal, label: 'DM thread' });
+      await emit(await applyThreads(parseDirectThreads(json).filter((thread) => thread.fbid === fbid), { fromInbox: false }));
+    } finally {
+      await store.transact(['meta'], ({ meta }) => { meta.dmQueue = (meta.dmQueue || []).filter((entry) => entry !== fbid); });
+    }
+  }
+
+  async function runStories(signal) {
+    const answer = await client.get('/api/v1/feed/reels_tray/', { expect: 'json', label: 'stories', signal });
+    const reels = parseReelsTray(answer.json);
+    const at = now();
+    const events = await store.transact(['stories', 'events', 'meta'], ({ stories, events: doc, meta }) => {
+      const watched = new Set(meta.people.map((person) => person.id));
+      const result = applyStoryTray(stories, reels, { at, watched });
+      stories.users = result.state.users;
+      appendEvents(doc, result.events);
+      meta.unseen = unseenCount(doc);
+      return result.events;
+    });
+    await emit(events);
+  }
+
+  async function fetchProfile(username, signal) {
+    const answer = await client.get(`/${username}/`, { expect: 'html', label: 'profile', signal });
+    if (answer.notFound) return { exists: false, profileId: '', counts: {} };
+    return parseProfileHtml(answer.text);
+  }
+
+  async function runProfile(subject, signal) {
+    const profile = await fetchProfile(subject.username, signal);
+    const at = now();
+    const events = await store.transact(['profiles', 'events', 'meta'], ({ profiles, events: doc, meta }) => {
+      if (!profile.exists) {
+        meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}),
+          profile: { at, exists: false } };
+        return [];
+      }
+      const result = applyProfileCounts(profiles[subject.id], { id: subject.id, username: subject.username, counts: profile.counts, at });
+      profiles[subject.id] = result.state;
+      appendEvents(doc, result.events);
+      meta.personStatus[subject.id] = { ...(meta.personStatus[subject.id] || {}), profile: { at, exists: true } };
+      meta.unseen = unseenCount(doc);
+      return result.events;
+    });
+    await emit(events);
+  }
+
+  async function runClassify(pending, signal) {
+    let profile = null;
+    try {
+      profile = await fetchProfile(pending.account.username, signal);
+    } catch (error) {
+      if (GLOBAL_STOP_KINDS.has(asWatchError(error).kind)) throw error;
+    }
+    const at = now();
+    await store.transact(['meta', 'events', 'lists'], ({ meta, events, lists }) => {
+      meta.classify = meta.classify.filter((entry) => entry.eventId !== pending.eventId);
+      let exists = profile ? profile.exists : null;
+      // A renamed account looks missing under its old name; if it still
+      // appears in any list Watch holds, it exists.
+      if (exists === false) {
+        const seen = Object.values(lists).some((state) => state?.baseline?.members?.[pending.account.id]);
+        if (seen) exists = true;
+      }
+      const youUnfollowed = Boolean(meta.recentUnfollows?.[pending.account.id]);
+      const classification = classifyRemoval(pending, exists === null ? null : { exists }, { youUnfollowed });
+      if (classification) applyEventUpdates(events, [{ eventId: pending.eventId, status: 'confirmed', at, classification }]);
+      if (classification === 'unavailable') {
+        meta.unavailable = applyAvailability(meta.unavailable, { id: pending.account.id, username: pending.account.username, exists: false, at }).unavailable;
+      }
+    });
+  }
+
+  async function runRecheck(account, signal) {
+    let profile;
+    try {
+      profile = await fetchProfile(account.username, signal);
+    } catch (error) {
+      if (GLOBAL_STOP_KINDS.has(asWatchError(error).kind)) throw error;
+      // Try again tomorrow rather than on every tick.
+      await store.transact(['meta'], ({ meta }) => {
+        if (meta.unavailable[account.id]) meta.unavailable[account.id] = { ...meta.unavailable[account.id], checkedAt: now() };
+      });
+      return;
+    }
+    const at = now();
+    const events = await store.transact(['meta', 'events'], ({ meta, events: doc }) => {
+      const result = applyAvailability(meta.unavailable, { id: account.id, username: account.username, exists: profile.exists, at });
+      meta.unavailable = result.unavailable;
+      appendEvents(doc, result.events);
+      meta.unseen = unseenCount(doc);
+      return result.events;
+    });
+    await emit(events);
+  }
+
+  async function runJob(job, signal) {
+    switch (job.type) {
+      case 'lists': return runLists(job.subject, signal);
+      case 'dm-inbox': return runDmInbox(signal);
+      case 'dm-thread': return runDmThread(job.threadFbid, signal);
+      case 'stories': return runStories(signal);
+      case 'profile': return runProfile(job.subject, signal);
+      case 'classify': return runClassify(job.pending, signal);
+      case 'recheck': return runRecheck(job.account, signal);
+      default: throw new WatchError('invalid-response', `Unknown job ${job.type}`);
+    }
+  }
+
+  function jobLabel(job) {
+    if (job.type === 'lists') return job.subject.isOwner ? 'your lists' : `@${job.subject.username}`;
+    if (job.type === 'dm-inbox') return 'DMs';
+    if (job.type === 'dm-thread') return 'a DM thread';
+    if (job.type === 'stories') return 'stories';
+    if (job.type === 'profile') return `@${job.subject.username}'s profile`;
+    return 'a removed account';
+  }
+
+  // One-off jobs (classify, a DM thread) leave their own queues; periodic
+  // ones record when they ran. A failed periodic job comes back in 15
+  // minutes instead of a whole interval later.
+  // `dueAt`: when the job should run next (a list waiting for the budget).
+  async function markJob(job, outcome, dueAt = null) {
+    if (job.type === 'classify' || job.type === 'dm-thread' || job.type === 'recheck') return;
+    await store.transact(['meta'], ({ meta }) => {
+      const previous = meta.jobs[job.key] || {};
+      const at = now();
+      const retrySoon = outcome !== 'ok' && outcome !== 'in-progress' && job.intervalMs > 15 * MINUTE;
+      const continueSoon = outcome === 'in-progress' && job.intervalMs > CONTINUE_AFTER_MS;
+      const lastRunAt = Number.isFinite(dueAt) ? Math.min(at, dueAt - job.intervalMs)
+        : continueSoon ? at - job.intervalMs + CONTINUE_AFTER_MS : retrySoon ? at - job.intervalMs + 15 * MINUTE : at;
+      meta.jobs[job.key] = {
+        ...previous,
+        lastRunAt,
+        outcome,
+        manualAt: null,
+      };
+    });
+  }
+
+  async function stopEverything(failed) {
+    await store.transact(['meta'], ({ meta: draft }) => {
+      const at = now();
+      if (failed.kind === 'rate-limited') draft.backoff = backoffAfterLimit(draft.backoff, at, failed.retryAfterMs);
+      // The hourly budget is counted in memory, so this pause is ours, not
+      // Instagram's: it ends early once the budget has room again.
+      else if (failed.kind === 'budget') draft.backoff = { ...(draft.backoff || {}), until: at + (failed.retryAfterMs || 15 * MINUTE), reason: 'budget' };
+      else draft.backoff = { ...(draft.backoff || {}), until: at + 15 * MINUTE };
+      draft.status = {
+        state: failed.kind === 'rate-limited' || failed.kind === 'budget' ? 'paused' : 'needs-you',
+        detail: describeError(failed),
+        wakeAt: draft.backoff.until,
+        at,
+      };
+    });
+    await flushLog();
+    return (await store.read('meta')).backoff.until;
+  }
+
+  // Runs due jobs until none are due, a global stop, maxJobs or maxMs.
+  async function tick({ maxJobs = 4, maxMs = 4 * MINUTE, signal } = {}) {
+    if (running) return { skipped: 'busy' };
+    const started = now();
+    running = (async () => {
+      let ran = 0;
+      for (;;) {
+        if (signal?.aborted) return { ran, stopped: true };
+        let meta = await store.read('meta');
+        if (meta.backoff?.reason === 'budget' && meta.backoff.until > now() && (client.budget?.remaining?.() ?? 0) > 0) {
+          await store.transact(['meta'], ({ meta: draft }) => {
+            draft.backoff = { ...draft.backoff, until: 0 };
+            delete draft.backoff.reason;
+          });
+          meta = await store.read('meta');
+        }
+        if (meta.owner && !meta.owner.username && !(meta.backoff?.until > now())) {
+          // An account saved without its username (Instagram's page layout
+          // can hide it) learns it here. This never stops other checks.
+          try {
+            await bindOwner(signal);
+          } catch (error) {
+            if (asWatchError(error).kind === 'aborted') return { ran, stopped: true };
+          }
+          meta = await store.read('meta');
+        }
+        if (!meta.setupDone) {
+          // During setup, Check now confirms the signed-in account and reads
+          // your own lists once, so you can pick people from them.
+          if (!meta.setupRead) { await setStatus({ state: 'setting-up', detail: '' }); return { ran, wakeAt: null }; }
+          try {
+            await setStatus({ state: 'checking', detail: 'your account' });
+            const owner = await bindOwner(signal);
+            await runLists({ ...owner, isOwner: true }, signal);
+            await store.transact(['meta'], ({ meta: draft }) => {
+              draft.setupRead = null;
+              draft.jobs[`lists:${owner.id}`] = { lastRunAt: now(), outcome: 'ok', manualAt: null };
+            });
+          } catch (error) {
+            const failed = asWatchError(error);
+            await store.transact(['meta'], ({ meta: draft }) => { draft.setupRead = null; });
+            if (failed.kind === 'aborted') return { ran, stopped: true };
+            if (GLOBAL_STOP_KINDS.has(failed.kind)) return { ran, wakeAt: await stopEverything(failed), stopped: failed.kind };
+          }
+          await flushLog();
+          await setStatus({ state: 'setting-up', detail: '' });
+          return { ran: ran + 1, wakeAt: null };
+        }
+        if (!meta.owner && !(meta.backoff?.until > now())) {
+          // Jobs hang off the signed-in account, so learn it first.
+          try {
+            await bindOwner(signal);
+          } catch (error) {
+            const failed = asWatchError(error);
+            if (failed.kind === 'aborted') return { ran, stopped: true };
+            return { ran, wakeAt: await stopEverything(GLOBAL_STOP_KINDS.has(failed.kind) ? failed : new WatchError('signed-out')), stopped: failed.kind };
+          }
+          meta = await store.read('meta');
+        }
+        const pick = nextJob(planJobs(meta, now()), now(), meta.backoff);
+        if (!pick.job || ran >= maxJobs || now() - started >= maxMs) {
+          if (pick.reason === 'backoff') {
+            await setStatus({ state: 'paused', detail: meta.status.detail || describeError({ kind: 'rate-limited' }), wakeAt: pick.wakeAt });
+          } else {
+            await setStatus({ state: 'watching', detail: '', wakeAt: pick.job ? now() : pick.wakeAt });
+          }
+          return { ran, wakeAt: pick.job ? now() : pick.wakeAt };
+        }
+        const job = pick.job;
+        await setStatus({ state: 'checking', detail: jobLabel(job), wakeAt: null });
+        const jobStarted = now();
+        try {
+          await bindOwner(signal);
+          const done = await runJob(job, signal);
+          await markJob(job, done?.deferUntil ? 'waiting' : done?.inProgress ? 'in-progress' : 'ok', done?.deferUntil ?? null);
+          log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: 'ok', ms: now() - jobStarted });
+        } catch (error) {
+          const failed = asWatchError(error);
+          log({ at: now(), startedAt: jobStarted, kind: 'job', job: job.key, outcome: failed.kind, ms: now() - jobStarted });
+          if (failed.kind === 'aborted') { await flushLog(); return { ran, stopped: true }; }
+          await markJob(job, failed.kind);
+          if (GLOBAL_STOP_KINDS.has(failed.kind)) {
+            return { ran: ran + 1, wakeAt: await stopEverything(failed), stopped: failed.kind };
+          }
+        }
+        await flushLog();
+        ran += 1;
+      }
+    })();
+    try {
+      return await running;
+    } finally {
+      running = null;
+    }
+  }
+
+  // --- Commands (from screens, through the host) ---
+
+  return Object.freeze({
+    tick,
+    isRunning: () => Boolean(running),
+
+    checkNow: () => store.transact(['meta'], ({ meta }) => {
+      const at = now();
+      if (!meta.setupDone) meta.setupRead = at;
+      for (const job of planJobs(meta, at)) meta.jobs[job.key] = { ...(meta.jobs[job.key] || {}), manualAt: at };
+      if (meta.backoff?.until && meta.status?.state === 'needs-you') meta.backoff = { ...meta.backoff, until: 0 };
+    }),
+
+    addPerson: ({ id, username }) => store.transact(['meta'], ({ meta }) => {
+      const person = { id: cleanId(id), username: cleanUsername(username) };
+      if (!person.id || !person.username) throw new Error('Pick someone from your followers or following.');
+      if (meta.owner?.id === person.id) throw new Error('You are always watched.');
+      if (meta.people.some((entry) => entry.id === person.id)) throw new Error(`@${person.username} is already watched.`);
+      if (!canAddFriend(meta.people.length, meta.settings)) {
+        throw new Error(`Watch follows up to ${meta.settings.friendLimit} people. Lift the limit in settings to add more.`);
+      }
+      meta.people.push({ ...person, addedAt: now(), largestList: 0 });
+      // Read the new person right away, not an interval later.
+      meta.jobs[`lists:${person.id}`] = { manualAt: now() };
+      return person;
+    }),
+
+    removePerson: (id) => store.transact(['meta', 'lists', 'checkpoints', 'stories', 'profiles'], ({ meta, lists, checkpoints, stories, profiles }) => {
+      const target = cleanId(id);
+      meta.people = meta.people.filter((entry) => entry.id !== target);
+      delete meta.personStatus[target];
+      for (const key of Object.keys(meta.jobs)) if (key.endsWith(`:${target}`)) delete meta.jobs[key];
+      for (const key of Object.keys(lists)) if (key.startsWith(`${target}:`)) delete lists[key];
+      for (const key of Object.keys(checkpoints)) if (key.startsWith(`${target}:`)) delete checkpoints[key];
+      if (stories.users) delete stories.users[target];
+      delete profiles[target];
+    }),
+
+    updateSettings: (patch) => store.transact(['meta'], ({ meta }) => {
+      const next = { ...meta.settings, ...patch };
+      next.track = { ...meta.settings.track, ...(patch?.track || {}) };
+      next.retention = { ...meta.settings.retention, ...(patch?.retention || {}) };
+      next.alerts = { ...meta.settings.alerts, ...(patch?.alerts || {}) };
+      if (!KEEP_MODES.has(next.keep)) next.keep = meta.settings.keep;
+      if (!DM_SCOPES.has(next.dmScope)) next.dmScope = meta.settings.dmScope;
+      if (!['adaptive', 'fixed'].includes(next.cadence)) next.cadence = meta.settings.cadence;
+      if (!Number.isSafeInteger(next.requestsPerHour) || next.requestsPerHour < 30 || next.requestsPerHour > 1_000) {
+        next.requestsPerHour = meta.settings.requestsPerHour;
+      }
+      meta.settings = next;
+      client.budget?.setLimit?.(next.requestsPerHour);
+    }),
+
+    completeSetup: () => store.transact(['meta'], ({ meta }) => {
+      meta.setupDone = true;
+      const at = now();
+      for (const job of planJobs(meta, at)) meta.jobs[job.key] = { ...(meta.jobs[job.key] || {}), manualAt: at };
+    }),
+
+    learnQuery: (name, { docId, variables = {}, source = 'page' }) => store.transact(['meta'], ({ meta }) => {
+      assertReadOnlyQuery(name, variables);
+      if (!/^\d{6,25}$/.test(String(docId || ''))) throw new WatchError('blocked-request', 'Not a query ID.');
+      meta.queries[name] = { docId: String(docId), variables, source, learnedAt: now() };
+    }),
+
+    noteYouUnfollowed: (id) => store.transact(['meta'], ({ meta }) => {
+      const target = cleanId(id);
+      if (!target) return;
+      const cutoff = now() - 24 * 60 * MINUTE;
+      meta.recentUnfollows = Object.fromEntries(Object.entries(meta.recentUnfollows || {}).filter(([, at]) => at > cutoff));
+      meta.recentUnfollows[target] = now();
+    }),
+
+    markSeen: (ids = null) => store.transact(['events', 'meta'], ({ events, meta }) => {
+      const only = ids ? new Set(ids) : null;
+      events.items = events.items.map((item) => (!only || only.has(item.id) ? { ...item, seen: true } : item));
+      meta.unseen = unseenCount(events);
+    }),
+  });
+}
+
+return Object.freeze({ SPREAD_LIST_ROWS, FRIEND_LIST_RESERVE, createWatchEngine });
+})();
+localModules["extension/watch/snapshot.js"] = (() => {
+const { describeEvent } = localModules["extension/watch/change-engine.js"];
+const { describeError } = localModules["extension/watch/errors.js"];
+// What every Watch screen draws from: one read-only snapshot of the store,
+// plus the one-line status. Shared by the extension, the userscript lite
+// mode and the desktop app so they say exactly the same things.
+
+
+
+const MINUTE = 60_000;
+const SNAPSHOT_EVENTS = 300;
+const SNAPSHOT_LOG = 400;
+
+function statusText(meta, now = Date.now()) {
+  const status = meta?.status || {};
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const when = (at) => {
+    if (!at) return '';
+    const minutes = Math.max(0, Math.round((at - now) / MINUTE));
+    if (minutes < 1) return 'in under a minute';
+    if (minutes < 90) return `in ${minutes} min`;
+    return `at ${clock(at)}`;
+  };
+  switch (status.state) {
+    case 'checking': return status.detail ? `Checking ${status.detail}.` : 'Checking.';
+    case 'paused': return `Paused until ${clock(status.wakeAt || now)}: ${status.detail || describeError({ kind: 'rate-limited' })}`;
+    case 'needs-you': return `Needs you: ${status.detail || describeError({ kind: 'signed-out' })}`;
+    case 'watching': return `Watching. Next check ${when(status.wakeAt) || 'soon'}.`;
+    default: return meta?.setupDone ? 'Starting.' : 'Setting up.';
+  }
+}
+
+async function buildSnapshot(store, { now = Date.now(), events: eventLimit = SNAPSHOT_EVENTS, log: logLimit = SNAPSHOT_LOG } = {}) {
+  const [meta, events, log, lists, dm] = await Promise.all([
+    store.read('meta'), store.read('events'), store.read('log'), store.read('lists'), store.read('dm'),
+  ]);
+  const directory = {};
+  if (meta.owner) {
+    for (const list of ['followers', 'following']) {
+      const members = lists[`${meta.owner.id}:${list}`]?.baseline?.members || {};
+      for (const [id, member] of Object.entries(members)) {
+        directory[id] = { ...(directory[id] || { id, username: member.u }), [list]: true };
+      }
+    }
+  }
+  const people = [
+    ...(meta.owner ? [{ ...meta.owner, isOwner: true }] : []),
+    ...meta.people.map((person) => ({ ...person, isOwner: false })),
+  ].map((person) => ({
+    ...person,
+    status: meta.personStatus[person.id] || null,
+    counts: Object.fromEntries(['followers', 'following'].map((list) => [
+      list, Object.keys(lists[`${person.id}:${list}`]?.baseline?.members || {}).length || null,
+    ])),
+  }));
+  const threads = Object.entries(dm.threads || {}).map(([fbid, thread]) => ({
+    fbid,
+    isGroup: thread.isGroup,
+    users: (thread.users || []).map((user) => ({ id: user.id, username: user.username })),
+    messages: Object.keys(thread.messages || {}).length,
+  }));
+  return {
+    meta: {
+      ...meta,
+      // Query IDs and variables stay in the worker.
+      queries: Object.fromEntries(Object.entries(meta.queries || {}).map(([name, value]) => [name, { learnedAt: value.learnedAt, source: value.source }])),
+    },
+    people,
+    events: events.items.slice(-eventLimit).map((event) => ({ ...event, text: describeEvent(event) })),
+    totalEvents: events.items.length,
+    log: log.entries.slice(-logLimit),
+    directory: Object.values(directory).sort((a, b) => a.username.localeCompare(b.username)),
+    threads,
+    statusText: statusText(meta, now),
+  };
+}
+
+return Object.freeze({ SNAPSHOT_EVENTS, SNAPSHOT_LOG, statusText, buildSnapshot });
+})();
+localModules["extension/watch-bridge.js"] = (() => {
+const { createInstagramClient } = localModules["extension/watch/client.js"];
+const { createWatchEngine } = localModules["extension/watch/engine.js"];
+const { estimateFriendCycle } = localModules["extension/watch/scheduler.js"];
+const { buildSnapshot } = localModules["extension/watch/snapshot.js"];
+const { DOCS, createWatchStore } = localModules["extension/watch/store.js"];
+// How the in-page Watch tab reaches Watch.
+//
+// - In the Insta Toolbox extension, Watch runs in the background worker; the
+//   tab sends commands as messages and redraws when Watch's storage changes.
+// - In the Tampermonkey script (lite), Watch runs in this tab: the same
+//   engine, saving into userscript storage, one tab at a time. Lite has no
+//   way to learn Instagram's DM query IDs, so DM tracking stays off there.
+
+
+
+
+
+
+const MINUTE = 60_000;
+const LITE_NAMESPACE = 'lite';
+const LITE_TICK_MS = MINUTE;
+const LITE_LOCK = 'insta-toolbox-watch-lite';
+
+function createExtensionWatchBridge({ send, chromeApi = globalThis.chrome }) {
+  const listeners = new Set();
+  const command = async (name, args = {}) => {
+    const answer = await send({ type: 'watch:command', command: name, args });
+    if (!answer?.ok) throw new Error(answer?.error || 'Watch is not answering. Reload this page.');
+    return answer.value;
+  };
+  const onChanged = (changes, area) => {
+    if (area !== 'local' || !Object.keys(changes).some((key) => key.startsWith('watch5:'))) return;
+    for (const listener of listeners) { try { listener(); } catch { /* ignore */ } }
+  };
+  chromeApi?.storage?.onChanged?.addListener?.(onChanged);
+  return Object.freeze({
+    kind: 'extension',
+    snapshot: () => command('snapshot'),
+    command,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    busy: () => false,
+    stop() {},
+    openDashboard: (hash = '') => send({ type: 'toolbox:open-dashboard', hash }),
+    dispose() { listeners.clear(); chromeApi?.storage?.onChanged?.removeListener?.(onChanged); },
+  });
+}
+
+// `storage` is the userscript's value store: get(key), set(key, value),
+// remove(key), listen(key, callback(value, remote)) -> id, unlisten(id).
+function createLiteWatchBridge({
+  storage,
+  fetchImpl,
+  withLock = (name, task) => task(),
+  notify = () => {},
+  now = Date.now,
+  setTimer = setInterval,
+  clearTimer = clearInterval,
+  busyElsewhere = () => false,
+}) {
+  const kv = {
+    get: async (key) => storage.get(key),
+    set: async (key, value) => storage.set(key, value),
+    remove: async (key) => storage.remove(key),
+  };
+  const store = createWatchStore({ kv, namespace: LITE_NAMESPACE, now });
+  const client = createInstagramClient({ fetchImpl, now });
+  const engine = createWatchEngine({ client, store, now, onEvents: (events) => notify(events) });
+  const listeners = new Set();
+  const emit = () => { for (const listener of listeners) { try { listener(); } catch { /* ignore */ } } };
+  const unsubscribeStore = store.subscribe(emit);
+  // Another tab ran a check: forget cached copies and redraw.
+  const listenIds = DOCS.map((doc) => storage.listen(`watch5:${LITE_NAMESPACE}:${doc}`, (_value, remote) => {
+    if (!remote) return;
+    store.forget([doc]);
+    emit();
+  }));
+  let controller = new AbortController();
+  let disposed = false;
+
+  let ticking = null;
+  function tick() {
+    if (disposed || busyElsewhere()) return Promise.resolve(null);
+    if (!ticking) {
+      ticking = Promise.resolve(withLock(LITE_LOCK, () => engine.tick({ maxJobs: 3, maxMs: 3 * MINUTE, signal: controller.signal })))
+        .finally(() => { ticking = null; });
+    }
+    return ticking;
+  }
+  const timer = setTimer(() => { void tick(); }, LITE_TICK_MS);
+  const startTimer = setTimeout(() => { void tick(); }, 5_000);
+
+  const commands = {
+    snapshot: () => buildSnapshot(store, { now: now() }),
+    checkNow: async () => { await engine.checkNow(); void tick(); return true; },
+    addPerson: async ({ id, username }) => { const person = await engine.addPerson({ id, username }); void tick(); return person; },
+    removePerson: ({ id }) => engine.removePerson(id),
+    updateSettings: ({ patch }) => engine.updateSettings({ ...patch, track: { ...(patch?.track || {}), dms: false } }),
+    completeSetup: async () => {
+      await engine.updateSettings({ track: { dms: false } });
+      await engine.completeSetup();
+      void tick();
+      return true;
+    },
+    markSeen: ({ ids } = {}) => engine.markSeen(ids || null),
+    estimateCycle: async ({ count }) => {
+      const meta = await store.read('meta');
+      const sizes = meta.people.map((person) => person.largestList || 300);
+      while (sizes.length < (Number(count) || sizes.length)) sizes.push(300);
+      return { hours: estimateFriendCycle(sizes, meta.settings) };
+    },
+  };
+
+  return Object.freeze({
+    kind: 'lite',
+    engine,
+    store,
+    snapshot: () => commands.snapshot(),
+    async command(name, args = {}) {
+      const run = commands[name];
+      if (!run) throw new Error('That is only available in the Insta Toolbox extension.');
+      return run(args);
+    },
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    busy: () => engine.isRunning(),
+    // A Mutual Checker run takes priority: stop the in-tab read; its
+    // checkpoint lets the next tick resume where it stopped.
+    stop() { controller.abort(); controller = new AbortController(); },
+    tick,
+    openDashboard: null,
+    dispose() {
+      disposed = true;
+      controller.abort();
+      clearTimer(timer);
+      clearTimeout(startTimer);
+      unsubscribeStore();
+      for (const id of listenIds) { try { storage.unlisten(id); } catch { /* ignore */ } }
+      listeners.clear();
+    },
+  });
+}
+
+return Object.freeze({ LITE_NAMESPACE, LITE_TICK_MS, createExtensionWatchBridge, createLiteWatchBridge });
 })();
 globalThis.InstaToolboxInboxDiscovery = Object.freeze({ create: localModules['extension/inbox-userscript-discovery.js'].createUserscriptInboxDiscovery });
 globalThis.InstaToolboxInboxPanel = Object.freeze({ mount: localModules['extension/inbox-userscript-panel.js'].mountUserscriptInboxPanel });
@@ -15217,8 +16845,15 @@ globalThis.InstaToolboxPresenceSessionPanel = Object.freeze({ mount: localModule
 globalThis.InstaToolboxPresenceGrowth = Object.freeze({ ...localModules['extension/presence-growth.js'] });
 globalThis.InstaToolboxPresenceGrowthPanel = Object.freeze({ mount: localModules['extension/presence-growth-panel.js'].mountPresenceGrowthPanel });
 globalThis.InstaToolboxInsights = Object.freeze({ mount: localModules['extension/insights.js'].mountLoadedInsights });
-globalThis.InstaToolboxFriendWatch = Object.freeze({ create: localModules['extension/friend-watch.js'].createFriendWatch });
-globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['extension/friend-watch-panel.js'].mountFriendWatchPanel });
+globalThis.InstaToolboxWatchBridge = Object.freeze({
+  extension: localModules['extension/watch-bridge.js'].createExtensionWatchBridge,
+  lite: localModules['extension/watch-bridge.js'].createLiteWatchBridge,
+  describe: localModules['extension/watch/change-engine.js'].describeEvent,
+});
+globalThis.InstaToolboxWatchPanel = Object.freeze({
+  mount: localModules['extension/watch-panel.js'].mountWatchPanel,
+  appCard: localModules['extension/watch-panel.js'].mountWatchAppCard,
+});
 (async () => {
   'use strict';
 
@@ -16143,7 +17778,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       </div>
       <nav class="tabs" role="tablist" aria-label="Insta Toolbox tools">
         <button id="insta-toolbox-tab-checker" class="tab" type="button" role="tab" data-view="checker" aria-controls="insta-toolbox-panel-checker" aria-selected="true" tabindex="0">Mutual Checker</button>
-        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Friend Watch<span class="tab-badge" data-role="friend-watch-badge" aria-hidden="true" hidden></span></button>
+        <button id="insta-toolbox-tab-watch" class="tab" type="button" role="tab" data-view="watch" aria-controls="insta-toolbox-panel-watch" aria-selected="false" tabindex="-1">Watch<span class="tab-badge" data-role="watch-badge" aria-hidden="true" hidden></span></button>
         <button id="insta-toolbox-tab-account" class="tab" type="button" role="tab" data-view="account" aria-controls="insta-toolbox-panel-account" aria-selected="false" tabindex="-1">Presence</button>
         <button id="insta-toolbox-tab-messages" class="tab" type="button" role="tab" data-view="messages" aria-controls="insta-toolbox-panel-messages" aria-selected="false" tabindex="-1">DM Unsend</button>
       </nav>
@@ -16155,7 +17790,7 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
           <section class="card comparison-browser" data-role="comparison-browser" aria-labelledby="insta-toolbox-comparison-browser-title" hidden><h2 id="insta-toolbox-comparison-browser-title">Comparison list</h2><div class="comparison-controls"><div class="field"><label for="insta-toolbox-comparison-category">Show accounts</label><select id="insta-toolbox-comparison-category" data-role="comparison-category" aria-controls="insta-toolbox-comparison-list"><option value="not-following-me-back">Don't follow you back</option><option value="i-do-not-follow-back">You don't follow back</option><option value="mutuals">Mutuals</option></select></div><div class="field"><label for="insta-toolbox-filter">Find a username</label><input id="insta-toolbox-filter" type="search" inputmode="search" autocomplete="off" spellcheck="false" placeholder="Search usernames" data-role="result-filter" aria-controls="insta-toolbox-comparison-list"></div></div><p id="insta-toolbox-comparison-count" class="comparison-count" data-role="comparison-count" tabindex="-1"></p><ul id="insta-toolbox-comparison-list" class="list comparison-list" data-role="comparison-list" aria-describedby="insta-toolbox-comparison-count"></ul><button class="button quiet comparison-more" type="button" data-action="show-more-comparison" data-role="comparison-more" hidden>Show more</button></section>
           
           <details class="settings-inline"><summary>Capture lists and export</summary><p class="lead">If the account check fails, open Followers or Following and scan that list.</p><ol class="steps" data-role="checker-steps"><li class="step" data-step="following"><span class="step-num">1</span><div class="step-body"><strong>Scan Following</strong><span data-role="step-following">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-following">Scan Following</button></li><li class="step" data-step="followers"><span class="step-num">2</span><div class="step-body"><strong>Scan Followers</strong><span data-role="step-followers">Not scanned yet</span></div><button class="button quiet" type="button" data-action="scan-followers">Scan Followers</button></li><li class="step" data-step="compare"><span class="step-num">3</span><div class="step-body"><strong>Compare</strong><span data-role="step-compare">Scan both lists first</span></div></li></ol><ul class="list" data-role="capture-list"></ul><div class="toolbar"><button class="button quiet" type="button" data-action="capture">Capture visible rows</button><button class="button quiet" type="button" data-action="download-list">Download raw list</button><button class="button quiet" type="button" data-action="download-comparison-json">Download JSON</button><button class="button quiet" type="button" data-action="clear-capture">Clear checker</button></div><div class="field"><label for="insta-toolbox-list-type">Raw list</label><select id="insta-toolbox-list-type" data-role="list-type"><option value="following">Following</option><option value="followers">Followers</option></select></div></details></section>
-        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="friend-watch"></div></section>
+        <section id="insta-toolbox-panel-watch" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-watch" data-panel="watch" hidden><div data-role="watch"></div></section>
         <section id="insta-toolbox-panel-account" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-account" data-panel="account" hidden><div class="card" data-role="presence-routine"></div><div class="card" data-role="presence-growth"></div></section>
         <section id="insta-toolbox-panel-messages" class="view" role="tabpanel" aria-labelledby="insta-toolbox-tab-messages" data-panel="messages" hidden><p class="lead">Remove messages you sent in this conversation.</p><div class="toolbar"><button class="button danger big" type="button" data-action="run-unsend" data-role="unsend-primary">Unsend DMs</button></div>
           <div class="card" data-role="dm-summary" hidden><strong data-role="dm-summary-title"></strong><span data-role="dm-summary-detail"></span></div>
@@ -17390,16 +19025,19 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       };
     }
     if (preferences.view === 'watch') {
-      const watching = friendWatch?.snapshot?.();
-      if (!watching?.available) {
-        return { tone: 'warning', title: 'Verify your signed-in account',
-          detail: 'Open Home, then Friend Watch can read your lists.', view: 'watch' };
+      if (!friendWatch) {
+        return { tone: 'ready', title: 'Watch runs in the app', detail: 'Get the Insta Toolbox app for follow, unfollow and unsent-DM tracking around the clock.', view: 'watch' };
       }
-      return watching.running
-        ? { tone: 'ready', title: 'Friend Watch is checking', detail: 'Reading live lists from Instagram. You can keep browsing.', view: 'watch' }
-        : watching.state?.enabled
-          ? { tone: 'ready', title: 'Friend Watch is on', detail: 'Checks run while an Instagram tab is open.', view: 'watch' }
-          : { tone: 'ready', title: 'Friend Watch is off', detail: 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+      const watching = friendWatchPanel?.snapshot?.();
+      const state = watching?.meta?.status?.state;
+      if (!watching) return { tone: 'ready', title: 'Watch', detail: 'Loading Watch.', view: 'watch' };
+      if (state === 'needs-you') return { tone: 'warning', title: 'Watch needs you', detail: watching.statusText, view: 'watch' };
+      if (state === 'paused') return { tone: 'warning', title: 'Watch is paused', detail: watching.statusText, view: 'watch' };
+      if (!watching.meta.setupDone) {
+        return { tone: 'ready', title: 'Watch is not set up',
+          detail: friendWatch?.kind === 'extension' ? 'Finish setup in the dashboard.' : 'Start watching to get follow and unfollow alerts.', view: 'watch' };
+      }
+      return { tone: 'ready', title: state === 'checking' ? 'Watch is checking' : 'Watch is on', detail: watching.statusText, view: 'watch' };
     }
     if (preferences.view === 'account') {
       return inspectPresenceAccount().accountVerified
@@ -17698,12 +19336,13 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
     }
     if (manualScanController) { status('Stop the list scan before checking mutuals.'); return; }
     if (friendWatch?.busy()) {
-      // A check the user starts takes priority over a background Friend Watch read.
+      // A check the user starts takes priority over Watch reading in this tab;
+      // its checkpoint lets Watch resume afterwards.
       friendWatch.stop();
       for (let attempt = 0; attempt < 50 && friendWatch.busy(); attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      if (friendWatch.busy()) { status('Friend Watch is finishing a read. Try again in a moment.'); return; }
+      if (friendWatch.busy()) { status('Watch is finishing a read. Try again in a moment.'); return; }
     }
     if (inboxPanel?.busy()) { status('Stop inbox cleanup before checking mutuals.'); return; }
     if (presencePanel?.busy() || presenceGrowthPanel?.busy()) { status('Stop Presence before checking mutuals.'); return; }
@@ -19327,86 +20966,38 @@ globalThis.InstaToolboxFriendWatchPanel = Object.freeze({ mount: localModules['e
       container: query('[data-role="loaded-insights"]'), document, window, onStatus: status,
     });
   }
-  if (globalThis.InstaToolboxFriendWatch && globalThis.InstaToolboxFriendWatchPanel) {
-    const friendWatchKey = accountKey => `instaToolboxFriendWatchV1:${accountKey}`;
-    const notificationApi = () => (typeof Notification === 'function' ? Notification : null);
-    // Only one Instagram tab runs a check; the others redraw when it saves.
-    const friendWatchListeners = new Set();
-    const listenForFriendWatch = (accountKey) => {
-      if (friendWatchListeners.has(accountKey) || typeof GM_addValueChangeListener !== 'function') return;
-      friendWatchListeners.add(accountKey);
-      GM_addValueChangeListener(friendWatchKey(accountKey), (_key, _old, _value, remote) => {
-        if (remote) friendWatchPanel?.render();
-      });
+  if (globalThis.InstaToolboxWatchBridge && globalThis.InstaToolboxWatchPanel) {
+    const host = globalThis.__instaToolboxHost;
+    // Watch watches around the clock, so it lives in the Insta Toolbox app.
+    // The optional extension (kept in the repository) shows its worker here;
+    // in Tampermonkey the Watch tab explains where Watch runs.
+    friendWatch = host?.kind !== 'extension' ? null
+      : globalThis.InstaToolboxWatchBridge.extension({ send: host.send });
+    // Friend Watch 4.6/4.7 saved one state per account under this prefix.
+    const readFriendWatch47 = async () => {
+      const manager = typeof GM === 'undefined' ? null : GM;
+      if (typeof manager?.listValues !== 'function' || typeof manager?.getValue !== 'function') return [];
+      const keys = (await manager.listValues()).filter(key => typeof key === 'string' && key.startsWith('instaToolboxFriendWatchV1:'));
+      return Promise.all(keys.slice(0, 20).map(key => manager.getValue(key, null)));
     };
-    friendWatch = globalThis.InstaToolboxFriendWatch.create({
-      account: () => {
-        const account = inspectPresenceAccount();
-        return { verified: account.usable === true && account.accountVerified === true,
-          accountKey: account.accountKey, username: account.accountId };
-      },
-      storage: {
-        read: (accountKey) => { listenForFriendWatch(accountKey); return GM_getValue(friendWatchKey(accountKey), null); },
-        write: (accountKey, value) => GM_setValue(friendWatchKey(accountKey), value),
-      },
-      // Background reads never open native dialogs and never use the profile
-      // header, whose counters stay stale until Instagram is refreshed. Own
-      // lists are read by the signed-in account's own ID on any page.
-      readOwn: ({ username, signal, lists, onProgress }) => engine.fetchOwnRelationshipLists({ username, signal, lists, onProgress,
-        maxAccounts: 5_000, maxDurationMs: 10 * 60_000 }),
-      readById: ({ username, userId, signal, lists, onProgress }) => engine.fetchRelationshipListsById({ username, userId, signal,
-        lists, onProgress }),
-      // One tab runs Friend Watch at a time; the others skip that tick.
-      withLock: (name, task) => {
-        const locks = globalThis.navigator?.locks;
-        return typeof locks?.request === 'function'
-          ? locks.request(name, { ifAvailable: true }, lock => (lock ? task() : undefined))
-          : task();
-      },
-      notify: (title, body) => {
-        const api = notificationApi();
-        if (!api || api.permission !== 'granted') return false;
-        new api(title, { body, tag: 'insta-toolbox-friend-watch' });
-        return true;
-      },
-      // Live Like Me can run for hours through the page itself; list reads do
-      // not touch it, so Friend Watch keeps checking alongside it. It still
-      // waits for other list reads, follow runs and message cleanup.
-      busy: () => {
-        const dm = dmRunner?.snapshot();
-        return Boolean(relationshipController || manualScanController || dmCleanupController || accountActionController
-          || presenceGrowthPanel?.busy() || inboxPanel?.busy()
-          || dm?.canStop || ['preparing', 'running', 'waiting', 'stopping'].includes(dm?.status)
-          || state.run?.status === 'running');
-      },
-    });
-    friendWatchPanel = globalThis.InstaToolboxFriendWatchPanel.mount({
-      container: query('[data-role="friend-watch"]'), document, watch: friendWatch, onStatus: status,
+    friendWatchPanel = !friendWatch
+      ? globalThis.InstaToolboxWatchPanel.appCard({ container: query('[data-role="watch"]'), document, onStatus: status,
+        history47: { read: readFriendWatch47, save: downloadJson } })
+      : globalThis.InstaToolboxWatchPanel.mount({
+      container: query('[data-role="watch"]'), document, bridge: friendWatch, onStatus: status,
       onUnseen: (count) => {
         const label = count > 99 ? '99+' : String(count);
-        for (const badge of [query('[data-role="friend-watch-badge"]'), query('[data-role="launcher-badge"]')]) {
+        for (const badge of [query('[data-role="watch-badge"]'), query('[data-role="launcher-badge"]')]) {
           if (!badge) continue;
           badge.textContent = count > 0 ? label : '';
           badge.hidden = count <= 0;
         }
-        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Friend Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Friend Watch');
+        query('[data-view="watch"]')?.setAttribute('aria-label', count > 0 ? `Watch, ${count} new change${count === 1 ? '' : 's'}` : 'Watch');
       },
-      onDownload: (snapshot) => {
-        const watchState = snapshot?.state;
-        if (!watchState) throw new Error('Open Instagram while signed in to download Friend Watch changes.');
-        downloadJson(`insta-toolbox-friend-watch-${new Date().toISOString().slice(0, 10)}.json`, {
-          schema: 'insta-toolbox-friend-watch', schemaVersion: 1, exportedAt: new Date().toISOString(),
-          owner: watchState.owner, watch: watchState.watch, events: watchState.events,
-          note: 'Unfollows are reported only after two consecutive complete reads; deactivated, restricted or blocked accounts can look the same.',
-        });
-      },
-      notificationPermission: () => notificationApi()?.permission || 'unsupported',
-      requestNotificationPermission: async () => (notificationApi() ? notificationApi().requestPermission() : 'unsupported'),
     });
-    friendWatch.start();
-    // Keep the status strip in step with Friend Watch while its tab is open.
-    friendWatch.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
-    // Changes count as seen only while the Friend Watch tab is on screen.
+    // Keep the status strip in step with Watch while its tab is open.
+    friendWatch?.subscribe(() => { if (preferences.view === 'watch') renderContext(); });
+    // Changes count as seen only while the Watch tab is on screen.
     const watchSection = query('[data-panel="watch"]');
     const shellPanel = query('.panel');
     const syncWatchVisibility = () => {
