@@ -2,7 +2,7 @@
 
 ### Latest version:
 
-**Version 5.0.0** brings the **Insta Toolbox app** for Windows and macOS, the new home of **Watch** and the app version of **Live Like Me**. Watch replaces Friend Watch: from the tray, around the clock, it tracks follows and unfollows for you and up to 10 people you choose, unsent DMs, stories deleted early and fewer posts. Tampermonkey keeps Mutual Checker, Presence and DM Unsend. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
+**Version 5.0.0** adds the **Insta Toolbox app** for Windows and macOS: **Watch** (replaces Friend Watch) and **Live Like Me**, running in the tray around the clock. Tampermonkey keeps Mutual Checker, Presence and DM Unsend. Read its [changes, checksums and validation](docs/DEVELOPMENT_RELEASE.md).
 
 **Tool highlights:**
 - DM unsend and Mass DM unsend (Ghost mode)
@@ -18,13 +18,20 @@ ______________
 
 There are two parts. Use either or both:
 
-- **The tools on Instagram, in any browser (Chrome, Edge, Brave, Firefox, Safari):** Mutual Checker, Presence and DM Unsend come with the Tampermonkey script, below. It takes about a minute.
-- **Watch and Live Like Me, around the clock:** the [Insta Toolbox app](docs/INSTALLATION.md#insta-toolbox-app) for Windows and macOS. It runs quietly in the tray even when your browser is closed. Watch tracks:
-  - follows and unfollows;
-  - unsent DMs;
-  - deleted stories and posts.
+- **Insta Toolbox app** (Windows and macOS): Watch and Live Like Me.
+- **Tampermonkey script** (any browser): Mutual Checker, Presence and DM Unsend.
 
-  Live Like Me runs with daily limits and a full log. Download `Insta-Toolbox-Setup-<version>.exe` (Windows) or the `.dmg` (macOS) from the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest). It installs in one step and opens on setup.
+### Insta Toolbox app
+
+1. Download it: **[Windows](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-Setup-5.0.0.exe)** or **[macOS](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-5.0.0-universal.dmg)**.
+
+2. Open it.
+   - **Windows:** if you see **Windows protected your PC**, choose **More info**, then **Run anyway**. It installs and opens by itself.
+   - **macOS:** drag **Insta Toolbox** to Applications, then control-click it and choose **Open** the first time.
+
+3. In the app, choose **Open Instagram** and sign in. Pick who to watch, then choose **Finish now with the recommended settings**.
+
+The app updates itself. Every file is on the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest).
 
 ### Tampermonkey, in any browser
 
@@ -79,8 +86,8 @@ The Tampermonkey link always serves the latest published release. The app downlo
 | Surface | Status | Release file |
 | --- | --- | --- |
 | Tampermonkey | Active | [Install userscript](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest/download/insta-toolbox.user.js) |
-| Windows desktop app | Active from 5.0 | [Latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest): `Insta-Toolbox-Setup-<version>.exe` |
-| macOS desktop app | Active from 5.0 | [Latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest): `Insta-Toolbox-<version>-universal.dmg` or `.zip` |
+| Windows desktop app | Active from 5.0 | [Download installer](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-Setup-5.0.0.exe) |
+| macOS desktop app | Active from 5.0 | [Download DMG](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-5.0.0-universal.dmg) |
 | Web/PWA | On hold after 4.3.1 | [Download web package](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/insta-toolbox-web-4.3.1.zip) |
 | Chrome extension | On hold after 4.3.1 (repo-only 5.0 build) | [Download 4.3.1 ZIP](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v4.3.1/Insta-Toolbox-Extension-4.3.1.zip) |
 
