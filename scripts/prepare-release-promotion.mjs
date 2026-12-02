@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  DESKTOP_UPDATE_FILES, shipsDesktopUpdates, verifyDesktopUpdateMetadata, verifyExtensionReleaseArchive, verifyWebReleaseArchive,
+  DESKTOP_UPDATE_EXTRAS, DESKTOP_UPDATE_FILES, shipsDesktopUpdates, verifyDesktopUpdateMetadata, verifyExtensionReleaseArchive, verifyWebReleaseArchive,
 } from './generate-release-checksums.mjs';
 
 const COUNT_WORDS = Object.freeze({ 6: 'six', 8: 'eight' });
@@ -134,7 +134,11 @@ export async function prepareReleasePromotion({
   verifyWebReleaseArchive(await readFile(files.get(`insta-toolbox-web-${version}.zip`)), version);
   if (shipsDesktopUpdates(version)) {
     for (const [name, packageFor] of Object.entries(DESKTOP_UPDATE_FILES)) {
-      verifyDesktopUpdateMetadata(name, await readFile(files.get(name), 'utf8'), version, await readFile(files.get(packageFor(version))));
+      const others = {};
+      for (const extra of DESKTOP_UPDATE_EXTRAS[name](version)) {
+        if (files.has(extra)) others[extra] = await readFile(files.get(extra));
+      }
+      verifyDesktopUpdateMetadata(name, await readFile(files.get(name), 'utf8'), version, await readFile(files.get(packageFor(version))), others);
     }
   }
 
