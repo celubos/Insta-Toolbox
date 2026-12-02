@@ -46,6 +46,14 @@ export function createRequestBudget({ perHour = DEFAULT_REQUESTS_PER_HOUR, now =
       prune();
       return Math.max(0, limit - stamps.length);
     },
+    // Requests already made in the last hour, from the request log, so the
+    // budget holds across a restart instead of starting from zero.
+    seed(times) {
+      const cutoff = now() - HOUR;
+      const known = (Array.isArray(times) ? times : []).filter((at) => Number.isFinite(at) && at > cutoff && at <= now());
+      stamps = [...stamps, ...known].sort((a, b) => a - b);
+      prune();
+    },
     setLimit(value) {
       if (Number.isSafeInteger(value) && value > 0) limit = value;
     },

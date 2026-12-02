@@ -269,6 +269,31 @@ test('DMs wait for Instagram\'s query IDs, then catch an unsent message', async 
   assert.ok(threadRequests.length >= 3);
 });
 
+test('the hourly budget remembers the last hour\'s requests across a restart', async () => {
+  // Live 2026-12-01: each app restart reset the in-memory budget to zero, and
+  // after a day of restarts Instagram asked Watch to slow down.
+  const { world, fetchImpl } = fakeInstagram();
+  const clock = { now: Date.UTC(2026, 11, 2, 9) };
+  const kv = memoryKv();
+  const store = createWatchStore({ kv, namespace: 'acct-100', now: () => clock.now });
+  await store.transact(['log'], ({ log }) => {
+    for (let index = 0; index < 230; index += 1) {
+      log.entries.push({ kind: 'request', at: clock.now - 30 * MINUTE + index, route: 'friendships', outcome: 'ok' });
+    }
+    log.entries.push({ kind: 'request', at: clock.now - 2 * HOUR, route: 'home', outcome: 'ok' });
+  });
+  const budget = createRequestBudget({ perHour: 240, now: () => clock.now });
+  const client = createInstagramClient({ fetchImpl, now: () => clock.now, sleep: async () => {}, budget });
+  const engine = createWatchEngine({ client, store, now: () => clock.now });
+  await engine.seedBudget();
+  assert.equal(budget.remaining(), 10, 'the 230 requests of the last half hour still count; the older one does not');
+  await engine.seedBudget();
+  assert.equal(budget.remaining(), 10, 'seeding happens once');
+  clock.now += 31 * MINUTE;
+  assert.equal(budget.remaining(), 240, 'they leave the window an hour after they were made');
+  assert.equal(world.requests.length, 0);
+});
+
 test('the request log holds routes and outcomes, never response content', async () => {
   const ctx = await setup();
   ctx.world.lists = { '100:followers': ['1'], '100:following': [] };
