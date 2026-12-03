@@ -61,19 +61,15 @@ Open the Tampermonkey dashboard, locate **Insta Toolbox**, and choose **Delete**
 
 ## Insta Toolbox app
 
-[Watch](WATCH.md) and the app version of Live Like Me run in the Insta Toolbox desktop app. It runs quietly in the tray around the clock, with or without a browser open.
+[Watch](WATCH.md) and the app version of Live Like Me run in the Insta Toolbox app, in the tray, around the clock.
 
-1. Open the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest) and download the installer: `Insta-Toolbox-Setup-<version>.exe` for Windows, or `Insta-Toolbox-<version>-universal.dmg` for macOS.
-2. Run it:
-   - **Windows:** the installer is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**. It installs for your Windows account with no further questions and opens the app.
-   - **macOS:** open the DMG, drag Insta Toolbox to Applications, then control-click it and choose **Open** the first time.
-3. The app opens on Watch setup:
-   - Choose **Open Instagram** and sign in on the app's Instagram tab. Instagram may treat this as a new device and email you or ask for a code once. **Pop out** on that tab moves Instagram into its own window; closing it brings it back.
-   - Pick the people to watch.
-   - Choose **Finish now with the recommended settings**, or step through the rest.
-   - Setup also asks whether Insta Toolbox should start with Windows (or open at login on macOS), in the tray.
+1. Download it: **[Windows](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-Setup-5.0.0.exe)** or **[macOS](https://github.com/slaveofsolace/Insta-Toolbox/releases/download/v5.0.0/Insta-Toolbox-5.0.0-universal.dmg)**. Every file is on the [latest release](https://github.com/slaveofsolace/Insta-Toolbox/releases/latest).
+2. Open it:
+   - **Windows:** the installer is not code-signed. If Windows shows **Windows protected your PC**, choose **More info**, then **Run anyway**. It installs and opens by itself.
+   - **macOS:** drag Insta Toolbox to Applications, then control-click it and choose **Open** the first time.
+3. In the app, choose **Open Instagram** and sign in. Instagram may ask for a code once. Pick who to watch, then choose **Finish now with the recommended settings**. Start with Windows (open at login on macOS) is on unless you turn it off.
 
-Closing the window keeps the app running in the tray. Quit from the tray icon.
+Closing the window keeps the app running in the tray. Quit from the tray icon. **Pop out** on the Instagram tab moves Instagram into its own window.
 
 **Updates.** The app updates itself from GitHub releases and tells you when an update is ready. On macOS, where the app is not notarized, it tells you to download the new version instead.
 
