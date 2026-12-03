@@ -2,6 +2,14 @@
 
 This project uses [Semantic Versioning](https://semver.org/).
 
+## 5.0.1 - 2026-12-02
+
+- Watch's hourly request limit holds across restarts: before its first
+  check, Watch counts the requests of the last hour from its request log.
+  Restarting the app had started the limit from zero.
+- The README and install guide link straight to the Windows installer and
+  the macOS DMG, with a shorter three-step setup.
+
 ## 5.0.0 - 2026-12-01
 
 - Watch replaces Friend Watch and runs in the Insta Toolbox app for Windows
