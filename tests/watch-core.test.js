@@ -457,6 +457,19 @@ test('posts: only an exact count that drops is reported', () => {
 
 const meta = (overrides = {}) => ({ owner: { id: '100', username: 'owner_name' }, people: [], jobs: {}, settings: structuredClone(DEFAULT_SETTINGS), ...overrides });
 
+test('the hourly budget can be seeded with requests already made', () => {
+  let clock = 10 * 60 * MINUTE;
+  const budget = createRequestBudget({ perHour: 5, now: () => clock });
+  budget.seed([clock - 70 * MINUTE, clock - 30 * MINUTE, clock - 10 * MINUTE, clock + MINUTE, Number.NaN, 'x']);
+  assert.equal(budget.remaining(), 3, 'only the last hour\'s past requests count');
+  budget.take();
+  budget.take();
+  budget.take();
+  assert.throws(() => budget.take(), (error) => error.kind === 'budget');
+  clock += 31 * MINUTE;
+  assert.equal(budget.remaining(), 1);
+});
+
 test('the hourly budget keeps a reserve when a caller asks for one', () => {
   let clock = 1_000_000;
   const budget = createRequestBudget({ perHour: 100, now: () => clock });

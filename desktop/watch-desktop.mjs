@@ -438,6 +438,9 @@ export async function installWatchDesktop({
       }
       for (const query of pendingQueries.values()) learn(query);
       pendingQueries.clear();
+      // Live Like Me may resume before Watch's first check, so the request
+      // budget learns the last hour's requests first.
+      await created.engine.seedBudget().catch(() => {});
       created.start();
       createTray();
       await live?.init().catch((error) => log(`Live Like Me could not load: ${error?.message || error}`));

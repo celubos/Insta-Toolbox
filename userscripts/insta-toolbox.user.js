@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Insta Toolbox
 // @namespace    https://github.com/slaveofsolace/Insta-Toolbox
-// @version      5.0.0
+// @version      5.0.1
 // @description  Mutual Checker, Presence, and DM Unsend on Instagram.
 // @author       @slaveofsolace
 // @homepageURL  https://github.com/slaveofsolace/Insta-Toolbox
@@ -15057,6 +15057,14 @@ function createRequestBudget({ perHour = DEFAULT_REQUESTS_PER_HOUR, now = Date.n
       prune();
       return Math.max(0, limit - stamps.length);
     },
+    // Requests already made in the last hour, from the request log, so the
+    // budget holds across a restart instead of starting from zero.
+    seed(times) {
+      const cutoff = now() - HOUR;
+      const known = (Array.isArray(times) ? times : []).filter((at) => Number.isFinite(at) && at > cutoff && at <= now());
+      stamps = [...stamps, ...known].sort((a, b) => a - b);
+      prune();
+    },
     setLimit(value) {
       if (Number.isSafeInteger(value) && value > 0) limit = value;
     },
@@ -16039,6 +16047,7 @@ const { MAX_LOG, appendEvents, applyEventUpdates, unseenCount } = localModules["
 
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const MAX_DM_QUEUE = 10;
 // Lists longer than this are read one pass per job, and their next pass comes
 // back a few minutes later between other people's reads.
@@ -16054,6 +16063,7 @@ const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
 function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} }) {
   let running = null;
+  let seeded = null;
   let pendingLog = [];
   const log = (entry) => { pendingLog.push(entry); };
   client.setLogger?.((entry) => log({ kind: 'request', ...entry }));
@@ -16063,6 +16073,20 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
     pendingLog = [];
     if (doc.entries.length > MAX_LOG) doc.entries = doc.entries.slice(-MAX_LOG);
   });
+
+  // The hourly budget lives in memory. Before the first check it learns the
+  // requests made in the last hour from the request log, so restarting the
+  // app (live 2026-12-01: a dozen restarts in a day) never resets it.
+  function seedBudget() {
+    seeded ||= (async () => {
+      try {
+        const doc = await store.read('log');
+        const since = now() - HOUR;
+        client.budget?.seed?.(doc.entries.filter((entry) => entry.kind === 'request' && entry.at > since).map((entry) => entry.at));
+      } catch { /* an unreadable log leaves the budget as it is */ }
+    })();
+    return seeded;
+  }
 
   async function setStatus(status) {
     await store.transact(['meta'], ({ meta }) => {
@@ -16437,6 +16461,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
     if (running) return { skipped: 'busy' };
     const started = now();
     running = (async () => {
+      await seedBudget();
       let ran = 0;
       for (;;) {
         if (signal?.aborted) return { ran, stopped: true };
@@ -16532,6 +16557,7 @@ function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} 
 
   return Object.freeze({
     tick,
+    seedBudget,
     isRunning: () => Boolean(running),
 
     checkNow: () => store.transact(['meta'], ({ meta }) => {

@@ -20,6 +20,7 @@ import { backoffAfterLimit, canAddFriend, nextJob, planJobs } from './scheduler.
 import { MAX_LOG, appendEvents, applyEventUpdates, unseenCount } from './store.js';
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const MAX_DM_QUEUE = 10;
 // Lists longer than this are read one pass per job, and their next pass comes
 // back a few minutes later between other people's reads.
@@ -35,6 +36,7 @@ const DM_SCOPES = new Set(['all', 'one-to-one', 'chosen']);
 
 export function createWatchEngine({ client, store, now = Date.now, onEvents = () => {} }) {
   let running = null;
+  let seeded = null;
   let pendingLog = [];
   const log = (entry) => { pendingLog.push(entry); };
   client.setLogger?.((entry) => log({ kind: 'request', ...entry }));
@@ -44,6 +46,20 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
     pendingLog = [];
     if (doc.entries.length > MAX_LOG) doc.entries = doc.entries.slice(-MAX_LOG);
   });
+
+  // The hourly budget lives in memory. Before the first check it learns the
+  // requests made in the last hour from the request log, so restarting the
+  // app (live 2026-12-01: a dozen restarts in a day) never resets it.
+  function seedBudget() {
+    seeded ||= (async () => {
+      try {
+        const doc = await store.read('log');
+        const since = now() - HOUR;
+        client.budget?.seed?.(doc.entries.filter((entry) => entry.kind === 'request' && entry.at > since).map((entry) => entry.at));
+      } catch { /* an unreadable log leaves the budget as it is */ }
+    })();
+    return seeded;
+  }
 
   async function setStatus(status) {
     await store.transact(['meta'], ({ meta }) => {
@@ -418,6 +434,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
     if (running) return { skipped: 'busy' };
     const started = now();
     running = (async () => {
+      await seedBudget();
       let ran = 0;
       for (;;) {
         if (signal?.aborted) return { ran, stopped: true };
@@ -513,6 +530,7 @@ export function createWatchEngine({ client, store, now = Date.now, onEvents = ()
 
   return Object.freeze({
     tick,
+    seedBudget,
     isRunning: () => Boolean(running),
 
     checkNow: () => store.transact(['meta'], ({ meta }) => {
